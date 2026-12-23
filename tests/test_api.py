@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 import admesh3d as am
-from admesh3d import Box, Domain, FunctionDomain, Sphere, tetrahedralize
+from admesh3d import Box, Domain, FunctionDomain, Mesh, Sphere, tetrahedralize
 from admesh3d.api import estimate_nodes, _sample_grid
 
 U = Box((0, 0, 0), (1, 1, 1))
@@ -224,3 +224,78 @@ def test_keyword_only():
 def test_non_domain_rejected():
     with pytest.raises(TypeError):
         tetrahedralize("box", h_max=0.1)
+
+
+TET_NODES = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float)
+TET = np.array([[0, 1, 2, 3]])
+
+
+def test_mesh_is_independent_of_the_callers_arrays():
+    nodes, elements = TET_NODES.copy(), TET.astype(np.int64)
+    m = Mesh(nodes, elements, "tetra")
+    nodes *= -1
+    elements[0, 3] = 99
+    assert np.array_equal(m.nodes, TET_NODES) and np.array_equal(m.elements, TET)
+    assert m.volumes == pytest.approx(1 / 6)
+
+
+def test_volumes_follow_the_nodes_of_the_mesh():
+    m = Mesh(TET_NODES, TET, "tetra")
+    m.nodes *= 2
+    assert m.volumes.sum() == pytest.approx(8 / 6)
+    assert m.volumes.sum() == m.quality_report().total_volume
+    m.volumes[0] = -5.0
+    assert m.volumes.sum() == pytest.approx(8 / 6)
+
+
+@pytest.mark.parametrize("bad", [
+    [[0.9, 1.2, 2.7, 3.1]], [[0, 1, 2, np.nan]], [[0, 1, 2, np.inf]],
+    [["0", "1", "2", "3"]], np.array([[0, 1, 2, 3]], complex), [[False, True, True, True]],
+])
+def test_mesh_rejects_indices_that_are_not_integers(bad):
+    with pytest.raises(ValueError, match="elements must be integer node indices"):
+        Mesh(TET_NODES, bad, "tetra")
+
+
+@pytest.mark.parametrize("dtype", [float, np.float32, np.uint8, np.int32, object])
+def test_mesh_accepts_whole_number_indices_of_any_type(dtype):
+    m = Mesh(TET_NODES, TET.astype(dtype), "tetra")
+    assert m.elements.dtype == np.int64 and np.array_equal(m.elements, TET)
+
+
+@pytest.mark.parametrize("index", [4, -1, np.uint64(2 ** 64 - 1), 1e300])
+def test_mesh_rejects_indices_out_of_range(index):
+    with pytest.raises(ValueError, match="out of range"):
+        Mesh(TET_NODES, np.array([[0, 1, 2, index]]), "tetra")
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_mesh_rejects_nodes_that_are_not_finite(value):
+    nodes = TET_NODES.copy()
+    nodes[3, 2] = value
+    with pytest.raises(ValueError, match="node 3 has a non-finite coordinate"):
+        Mesh(nodes, TET, "tetra")
+    unused = np.vstack([TET_NODES, [0, value, 0]])
+    with pytest.raises(ValueError, match="node 4 has a non-finite coordinate"):
+        Mesh(unused, TET, "tetra")
+
+
+def test_mesh_rejects_volume_overflow_and_non_positive_volume():
+    with pytest.raises(ValueError, match="element 0 is too large"):
+        Mesh(TET_NODES * 1e150, TET, "tetra")
+    for flat_or_inverted in ([0, 1, 2, 2], [0, 2, 1, 3]):
+        with pytest.raises(ValueError, match="element 1 has non-positive volume"):
+            Mesh(TET_NODES, [[0, 1, 2, 3], flat_or_inverted], "tetra")
+
+
+def test_mesh_equality_compares_arrays():
+    m = Mesh(TET_NODES, TET, "tetra")
+    assert m == Mesh(TET_NODES, TET, "tetra")
+    assert m != Mesh(TET_NODES * 2, TET, "tetra")
+    assert m != Mesh(TET_NODES, TET[:, [1, 2, 0, 3]], "tetra")
+    assert m != Mesh(TET_NODES, np.vstack([TET, TET]), "tetra")
+    assert m != "tetra"
+    empty = np.empty((0, 4), int), np.empty((0, 6), int)
+    assert Mesh(TET_NODES, empty[0], "tetra") != Mesh(TET_NODES, empty[1], "wedge")
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(m)

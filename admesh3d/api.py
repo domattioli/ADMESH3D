@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numbers
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
@@ -19,36 +19,64 @@ from . import vtu
 _K = {"tetra": 4, "wedge": 6}
 
 
+def _as_indices(values) -> np.ndarray:
+    """Return ``values`` as a numeric array of whole numbers, or raise."""
+    arr = np.asarray(values)
+    if arr.dtype.kind == "O":
+        arr = np.array(arr.ravel().tolist()).reshape(arr.shape)
+    if arr.dtype.kind not in "iuf":
+        raise ValueError(f"elements must be integer node indices, got dtype {arr.dtype}")
+    if arr.dtype.kind == "f":
+        bad = arr[~(np.isfinite(arr) & (arr == np.floor(arr)))]
+        if len(bad):
+            raise ValueError(f"elements must be integer node indices, got {bad[0]:g}")
+    return arr
+
+
 @dataclass
 class Mesh:
-    """Volume mesh of tetrahedra or wedges with strictly positive volumes."""
+    """Volume mesh of tetrahedra or wedges with strictly positive volumes.
+
+    ``nodes`` and ``elements`` are copied, so later changes to the arrays of
+    the caller do not affect the mesh.
+    """
     nodes: np.ndarray
     elements: np.ndarray
     element_type: str
-    _volumes: np.ndarray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if self.element_type not in _K:
             raise ValueError(f"element_type must be 'tetra' or 'wedge', got {self.element_type!r}")
-        self.nodes = np.ascontiguousarray(self.nodes, dtype=np.float64)
-        self.elements = np.ascontiguousarray(self.elements, dtype=np.int64)
+        self.nodes = np.array(self.nodes, dtype=np.float64, order="C")
+        elements = _as_indices(self.elements)
         if self.nodes.ndim != 2 or self.nodes.shape[1] != 3:
             raise ValueError("nodes must have shape (N, 3)")
         k = _K[self.element_type]
-        if self.elements.ndim != 2 or self.elements.shape[1] != k:
+        if elements.ndim != 2 or elements.shape[1] != k:
             raise ValueError(f"elements must have shape (E, {k}) for {self.element_type}")
-        if self.elements.size and (self.elements.min() < 0
-                                   or self.elements.max() >= len(self.nodes)):
+        bad = np.flatnonzero(~np.isfinite(self.nodes).all(axis=1))
+        if len(bad):
+            raise ValueError(f"node {bad[0]} has a non-finite coordinate")
+        # Before the cast to int64, which a huge unsigned or float index overflows.
+        if elements.size and (elements.min() < 0 or elements.max() >= len(self.nodes)):
             raise ValueError("element indices out of range")
-        self._volumes = self._compute_volumes()
-        if self._volumes.size and not np.all(self._volumes > 0):
-            bad = int(np.flatnonzero(~(self._volumes > 0))[0])
-            raise ValueError(f"element {bad} has non-positive volume {self._volumes[bad]:g}")
+        self.elements = np.array(elements, dtype=np.int64, order="C")
+        with np.errstate(over="ignore", invalid="ignore"):
+            volumes = self.volumes
+        bad = np.flatnonzero(~((volumes > 0) & np.isfinite(volumes)))
+        if len(bad):
+            v = volumes[bad[0]]
+            raise ValueError(f"element {bad[0]} has non-positive volume {v:g}" if np.isfinite(v)
+                             else f"element {bad[0]} is too large: its volume overflows")
 
-    def _compute_volumes(self):
-        if self.element_type == "tetra":
-            return tet_signed_volumes(self.nodes, self.elements)
-        return wedge_signed_volumes(self.nodes, self.elements)
+    def __eq__(self, other):
+        if not isinstance(other, Mesh):
+            return NotImplemented
+        return (self.element_type == other.element_type
+                and np.array_equal(self.nodes, other.nodes)
+                and np.array_equal(self.elements, other.elements))
+
+    __hash__ = None       # the arrays are mutable
 
     @property
     def n_nodes(self) -> int:
@@ -60,7 +88,10 @@ class Mesh:
 
     @property
     def volumes(self) -> np.ndarray:
-        return self._volumes
+        """Volume of each element, computed from the current nodes."""
+        if self.element_type == "tetra":
+            return tet_signed_volumes(self.nodes, self.elements)
+        return wedge_signed_volumes(self.nodes, self.elements)
 
     @property
     def quality(self) -> np.ndarray:
