@@ -3,6 +3,24 @@
 A domain has a signed distance function (negative inside), a bounding box and
 an optional analytic volume.  Domains can be combined with ``|`` (union),
 ``&`` (intersection) and ``-`` (difference).
+
+Limits of the set operations
+----------------------------
+A set operation takes the smaller or larger of the two distances.  The result
+is zero on every surface that both operands share, also where that surface
+does not bound the result.  The mesher then leaves out elements next to this
+false surface, or keeps nodes on it, and gives no warning: two half cubes that
+only touch lose 5 % of the volume at ``h_max=0.2``.  Do not let surfaces
+coincide.  Below, ``h`` is ``h_min`` if a ``size_fn`` is given, else ``h_max``.
+
+* Union: let the operands overlap by at least ``0.2 * h``.  In measurements at
+  ``h`` 0.1 and 0.2, with and without a ``size_fn``, this recovered the full
+  volume; ``0.15 * h`` did not.
+* Difference: let the cutter extend past the surface of the first operand by at
+  least ``0.5 * h``.  ``0.2 * h`` was not enough in every measurement.
+
+A set operation has no fixed points, so the corners of a ``Box`` operand and
+new corners where surfaces cross are not guaranteed to be nodes of the mesh.
 """
 from __future__ import annotations
 
@@ -13,7 +31,8 @@ import numpy as np
 
 
 def _vec3(value, name: str) -> np.ndarray:
-    arr = np.asarray(value, dtype=float)
+    # Copy, so a later change to the caller's array does not move the domain.
+    arr = np.array(value, dtype=float)
     if arr.shape != (3,):
         raise ValueError(f"{name} must have 3 components, got shape {arr.shape}")
     if not np.all(np.isfinite(arr)):
@@ -21,8 +40,22 @@ def _vec3(value, name: str) -> np.ndarray:
     return arr
 
 
+def _positive(value, name: str) -> float:
+    arr = np.asarray(value)
+    # Kinds i, u and f only: bool, str, None and lists are not a length.
+    number = float(arr) if arr.ndim == 0 and arr.dtype.kind in "iuf" else np.nan
+    if not (np.isfinite(number) and number > 0):
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    return number
+
+
 def _as_bbox(lo: np.ndarray, hi: np.ndarray):
     return (tuple(float(v) for v in lo), tuple(float(v) for v in hi))
+
+
+def _is_empty_bbox(bbox) -> bool:
+    lo, hi = bbox
+    return bool(np.any(np.less_equal(hi, lo)))
 
 
 class Domain(ABC):
@@ -35,7 +68,11 @@ class Domain(ABC):
     @property
     @abstractmethod
     def bbox(self):
-        """Bounding box ``((xmin, ymin, zmin), (xmax, ymax, zmax))``."""
+        """Bounding box ``((xmin, ymin, zmin), (xmax, ymax, zmax))``.
+
+        A box with max <= min in some coordinate means that the domain is
+        empty, for example the intersection of two balls far apart.
+        """
 
     @property
     def volume(self):
@@ -43,16 +80,25 @@ class Domain(ABC):
         return None
 
     def fixed_points(self) -> np.ndarray:
-        """Points that must be nodes of the mesh, shape (m, 3)."""
+        """Points that must be nodes of the mesh, shape (m, 3).
+
+        Empty by default, and always empty for a set operation.
+        """
         return np.empty((0, 3))
 
     def __or__(self, other: "Domain") -> "Domain":
+        if not isinstance(other, Domain):
+            return NotImplemented
         return Union(self, other)
 
     def __and__(self, other: "Domain") -> "Domain":
+        if not isinstance(other, Domain):
+            return NotImplemented
         return Intersection(self, other)
 
     def __sub__(self, other: "Domain") -> "Domain":
+        if not isinstance(other, Domain):
+            return NotImplemented
         return Difference(self, other)
 
 
@@ -94,9 +140,7 @@ class Sphere(Domain):
 
     def __init__(self, center, radius):
         self.center = _vec3(center, "center")
-        if not (np.isfinite(radius) and radius > 0):
-            raise ValueError("radius must be finite and > 0")
-        self.radius = float(radius)
+        self.radius = _positive(radius, "radius")
 
     def sdf(self, p):
         return np.linalg.norm(np.asarray(p, dtype=float) - self.center, axis=1) - self.radius
@@ -115,16 +159,16 @@ class Cylinder(Domain):
 
     def __init__(self, center, radius, height, axis: str = "z"):
         self.center = _vec3(center, "center")
-        if not (np.isfinite(radius) and radius > 0):
-            raise ValueError("radius must be finite and > 0")
-        if not (np.isfinite(height) and height > 0):
-            raise ValueError("height must be finite and > 0")
+        self.radius = _positive(radius, "radius")
+        self.height = _positive(height, "height")
         if axis not in ("x", "y", "z"):
             raise ValueError("axis must be 'x', 'y' or 'z'")
-        self.radius = float(radius)
-        self.height = float(height)
         self.axis = axis
-        self._k = "xyz".index(axis)
+
+    @property
+    def _k(self) -> int:
+        """Coordinate index of the axis, read each time so ``axis`` can change."""
+        return ("x", "y", "z").index(self.axis)
 
     def sdf(self, p):
         q = np.asarray(p, dtype=float) - self.center
@@ -157,7 +201,14 @@ class Union(_Binary):
 
     @property
     def bbox(self):
-        (alo, ahi), (blo, bhi) = self.a.bbox, self.b.bbox
+        a, b = self.a.bbox, self.b.bbox
+        # An empty operand adds nothing, and its inverted bbox would stretch
+        # the union.  When both are empty the bbox of ``a`` keeps it empty.
+        if _is_empty_bbox(b):
+            b = a
+        elif _is_empty_bbox(a):
+            a = b
+        (alo, ahi), (blo, bhi) = a, b
         return (tuple(np.minimum(alo, blo).tolist()), tuple(np.maximum(ahi, bhi).tolist()))
 
 
@@ -181,9 +232,22 @@ class Difference(_Binary):
 
 
 class FunctionDomain(Domain):
-    """Domain defined by a user supplied signed distance function and bbox."""
+    """Domain defined by a user supplied signed distance function and bbox.
+
+    ``sdf`` gets its own copy of the points, shape (n, 3), and must return n
+    distances, shape (n,).
+
+    ``sdf`` must be a real distance or steeper: near the surface its value must
+    change by at least 1 per unit of length.  If it changes more slowly, the
+    mesher leaves out elements at the surface and gives no warning.  Measured
+    on a ball, a cube and a drilled ball at coarse ``h_max`` with a true
+    distance times 0.7, 0.5 and 0.3, the volume was up to 1.5 %, 15 % and 29 %
+    too small.  Factors from 2 to 100 kept it within 1.5 %.
+    """
 
     def __init__(self, sdf: Callable[[np.ndarray], np.ndarray], bbox):
+        if not callable(sdf):
+            raise TypeError(f"sdf must be callable, got {type(sdf).__name__}")
         try:
             lo, hi = bbox
             lo = np.asarray(lo, dtype=float)
@@ -193,11 +257,22 @@ class FunctionDomain(Domain):
         if lo.shape != (3,) or hi.shape != (3,) or not (
                 np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
             raise ValueError("bbox must be finite with 3 components per corner")
+        if not np.all(hi > lo):
+            raise ValueError("bbox is degenerate (needs hi > lo in every coordinate)")
         self._sdf = sdf
         self._bbox = _as_bbox(lo, hi)
 
     def sdf(self, p):
-        return np.asarray(self._sdf(np.asarray(p, dtype=float)), dtype=float)
+        # Copy, so an in-place operation in the user function cannot move the
+        # caller's points (the mesher passes its own node array).
+        pts = np.array(p, dtype=float)
+        expected = (len(pts),)
+        d = np.asarray(self._sdf(pts), dtype=float)
+        # Check here: a set operation would broadcast a wrong shape silently.
+        if d.shape != expected:
+            raise ValueError("sdf returned an array of the wrong shape "
+                             f"{d.shape}, expected {expected}")
+        return d
 
     @property
     def bbox(self):
