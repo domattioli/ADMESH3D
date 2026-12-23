@@ -119,6 +119,51 @@ def test_report_fields_and_str():
         r.q_min = 0.0
 
 
+def test_quality_of_rotated_regular_tets_never_exceeds_one():
+    rng = np.random.default_rng(0)
+    rotations = np.linalg.qr(rng.normal(size=(500, 3, 3)))[0]
+    rotations *= np.linalg.det(rotations)[:, None, None]  # turn reflections into rotations
+    nodes = (regular_tet() @ rotations).reshape(-1, 3)
+    q = tet_quality(nodes, np.arange(2000).reshape(-1, 4))
+    assert q.max() <= 1.0
+    assert q.min() == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("element_type,k", [("tetra", 4), ("wedge", 6)])
+def test_empty_mesh_has_empty_quality_and_no_report(element_type, k):
+    import admesh3d as am
+    m = am.Mesh(np.zeros((0, 3)), np.empty((0, k), dtype=int), element_type)
+    assert m.quality.shape == (0,) and m.volumes.shape == (0,)
+    with pytest.raises(ValueError, match="mesh has no elements"):
+        m.quality_report()
+
+
+def _report_rows(q):
+    from admesh3d.quality import QualityReport
+    text = str(QualityReport(n_nodes=6, n_elements=1, element_type="wedge",
+                             q_min=q, q_mean=q, q_worst5=q, total_volume=1.0))
+    rows = dict(line.rsplit(maxsplit=1) for line in text.splitlines())
+    return [rows[k] for k in ("q_min", "q_mean", "q_worst5")]
+
+
+@pytest.mark.parametrize("q,text", [
+    (2.0e-5, "2.00e-05"), (3.46e-4, "3.46e-04"),
+    (0.0, "0.0000"), (0.001, "0.0010"), (0.0581, "0.0581"), (0.5, "0.5000"), (1.0, "1.0000"),
+])
+def test_report_text_keeps_small_quality_visible(q, text):
+    assert _report_rows(q) == [text] * 3
+
+
+def test_report_of_thin_ocean_layers_does_not_read_as_degenerate():
+    # 5 km triangles, 1 m of water, 10 layers: quality 0.1 m / 5000 m.
+    import admesh3d as am
+    m = am.extrude(nodes=np.array([[0, 0], [5000, 0], [2500, 2500 * np.sqrt(3)]]),
+                   triangles=np.array([[0, 1, 2]]), depth=np.ones(3), layers=10)
+    r = m.quality_report()
+    assert r.q_min == pytest.approx(2e-5)
+    assert str(r).count("2.00e-05") == 3
+
+
 def test_sc003_cube_and_sphere():
     import admesh3d as am
     for m in (_cleaned(0.1, am.Box((0, 0, 0), (1, 1, 1))),
