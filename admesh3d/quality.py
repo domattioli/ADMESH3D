@@ -10,7 +10,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-_WEDGE_TETS = np.array([[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5]])
+# Two splits of a wedge into three tets.  They cut each quadrilateral side face
+# along opposite diagonals, so their mean favours neither diagonal.  Each tet
+# starts and ends on the same side edge: with upright side edges its volume is
+# then a triangle area times a height, which keeps rounding small.
+_WEDGE_TETS = np.array([[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5],
+                        [2, 0, 1, 5], [1, 5, 0, 4], [0, 4, 5, 3]])
 
 
 def tet_signed_volumes(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
@@ -21,11 +26,17 @@ def tet_signed_volumes(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
 
 
 def wedge_signed_volumes(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
-    """Signed volume of each wedge: sum of three consistently oriented tets."""
+    """Signed volume of each wedge, with bilinear side faces.
+
+    This is the mean of two complementary three-tet splits.  It equals the
+    volume of the isoparametric wedge, so it does not depend on the node
+    numbering, and wedges that share a non-planar side face neither overlap nor
+    leave a gap.
+    """
     total = np.zeros(len(elements))
     for t in _WEDGE_TETS:
         total += tet_signed_volumes(nodes, elements[:, t])
-    return total
+    return total / 2.0
 
 
 def tet_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
