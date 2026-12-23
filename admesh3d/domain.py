@@ -194,10 +194,18 @@ class _Binary(Domain):
     def __init__(self, a: Domain, b: Domain):
         self.a, self.b = a, b
 
+    def _operand_sdfs(self, p):
+        """Distances of both operands; each gets its own copy of the points.
+
+        An sdf that writes to its input would otherwise move the points that
+        the other operand and the caller see.
+        """
+        return (self.a.sdf(np.array(p, dtype=float)), self.b.sdf(np.array(p, dtype=float)))
+
 
 class Union(_Binary):
     def sdf(self, p):
-        return np.minimum(self.a.sdf(p), self.b.sdf(p))
+        return np.minimum(*self._operand_sdfs(p))
 
     @property
     def bbox(self):
@@ -214,7 +222,7 @@ class Union(_Binary):
 
 class Intersection(_Binary):
     def sdf(self, p):
-        return np.maximum(self.a.sdf(p), self.b.sdf(p))
+        return np.maximum(*self._operand_sdfs(p))
 
     @property
     def bbox(self):
@@ -224,7 +232,8 @@ class Intersection(_Binary):
 
 class Difference(_Binary):
     def sdf(self, p):
-        return np.maximum(self.a.sdf(p), -self.b.sdf(p))
+        a, b = self._operand_sdfs(p)
+        return np.maximum(a, -b)
 
     @property
     def bbox(self):

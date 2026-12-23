@@ -140,6 +140,9 @@ def _project(p, domain, h0):
         step = np.zeros(3)
         step[k] = deps
         grad[:, k] = (domain.sdf(q + step) - dq) / deps
+    if not (np.all(np.isfinite(dq)) and np.all(np.isfinite(grad))):
+        raise ValueError("sdf returned non-finite values at mesh nodes; it must also be "
+                         "finite a little outside the bbox")
     g2 = np.maximum(np.sum(grad ** 2, axis=1), 1e-30)
     p = p.copy()
     p[out] = q - (dq / g2)[:, None] * grad
