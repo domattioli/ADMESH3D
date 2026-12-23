@@ -9,7 +9,7 @@ from typing import Callable
 import numpy as np
 
 from .distmesh3d import distmesh3d
-from .domain import Domain
+from .domain import Box, Cylinder, Difference, Domain, Intersection, Sphere, Union
 from .errors import ConvergenceWarning
 from .extrude import sigma_extrude
 from .quality import (QualityReport, make_report, tet_quality, tet_signed_volumes,
@@ -95,6 +95,49 @@ def _finite_pos(value, name):
     return float(value)
 
 
+def _may_write_points(domain: Domain) -> bool:
+    """False for domains built only from types whose sdf never writes to ``p``."""
+    if type(domain) in (Union, Intersection, Difference):
+        return _may_write_points(domain.a) or _may_write_points(domain.b)
+    return type(domain) not in (Box, Sphere, Cylinder)
+
+
+class _CheckedDomain(Domain):
+    """Pass-through domain that checks the sdf values of every call.
+
+    The mesher also evaluates the sdf between and outside the points of the
+    sample grid, where a bad value would silently give a wrong mesh.
+    """
+
+    def __init__(self, domain: Domain):
+        self._domain = domain
+        # The mesher passes its own node array, so user code gets a copy.  The
+        # seed lattice is large: do not copy it when nobody writes to it.
+        self._copy = _may_write_points(domain)
+
+    def sdf(self, p):
+        n = len(p)
+        d = np.asarray(self._domain.sdf(p.copy() if self._copy else p), dtype=float)
+        if d.shape != (n,):
+            raise ValueError("sdf returned an array of the wrong shape "
+                             f"{d.shape}, expected ({n},)")
+        if not np.all(np.isfinite(d)):
+            raise ValueError("sdf returned non-finite values; it must be finite in "
+                             "the bbox and also a little outside it")
+        return d
+
+    @property
+    def bbox(self):
+        return self._domain.bbox
+
+    @property
+    def volume(self):
+        return self._domain.volume
+
+    def fixed_points(self):
+        return self._domain.fixed_points()
+
+
 def _sample_grid(domain: Domain):
     lo, hi = (np.array(b, dtype=float) for b in domain.bbox)
     if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
@@ -104,11 +147,7 @@ def _sample_grid(domain: Domain):
     axes = [np.linspace(lo[k], hi[k], 33) for k in range(3)]
     pts = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
     pts = np.vstack([pts, 0.5 * (lo + hi)])
-    d = np.asarray(domain.sdf(pts), dtype=float)
-    if d.shape != (len(pts),):
-        raise ValueError("sdf returned an array of the wrong shape")
-    if not np.all(np.isfinite(d)):
-        raise ValueError("sdf returned non-finite values")
+    d = domain.sdf(pts)
     if not np.any(d < 0):
         raise ValueError("domain has no interior (sdf is never negative on the sample grid)")
     return lo, hi, pts, d
@@ -116,7 +155,8 @@ def _sample_grid(domain: Domain):
 
 def _checked_size_fn(size_fn):
     def wrapped(p):
-        h = np.asarray(size_fn(p), dtype=float)
+        # A copy, because p can be the node array of the mesher itself.
+        h = np.asarray(size_fn(p.copy()), dtype=float)
         if h.shape != (len(p),) or not np.all(np.isfinite(h)) or np.any(h <= 0):
             raise ValueError("size_fn returned invalid values "
                              "(need a finite positive array of shape (n,))")
@@ -158,13 +198,20 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     """Tetrahedralize an SDF domain with 3D DistMesh.
 
     Without ``size_fn`` the target edge length is ``h_max``.  With ``size_fn``
-    the sizes are clipped to ``[h_min, h_max]``.  A ``FunctionDomain`` thinner
+    the sizes are clipped to ``[h_min, h_max]``, so give ``h_min`` too: it
+    defaults to ``h_max``, which leaves ``size_fn`` no effect.  ``domain.sdf``
+    must be finite in the bbox and also a little outside it.  A ``FunctionDomain`` thinner
     than bbox/32 everywhere may be falsely rejected as having no interior.
     Never returns an element with non-positive volume.
     """
     if not isinstance(domain, Domain):
         raise TypeError("domain must be an admesh3d Domain")
+    domain = _CheckedDomain(domain)
     h_max = _finite_pos(h_max, "h_max")
+    if size_fn is not None and h_min is None:
+        warnings.warn("size_fn has no effect without h_min: sizes are clipped to "
+                      "[h_min, h_max] and h_min defaults to h_max",
+                      UserWarning, stacklevel=2)
     h_min = h_max if h_min is None else _finite_pos(h_min, "h_min")
     if h_min > h_max:
         raise ValueError(f"h_min ({h_min}) > h_max ({h_max})")
