@@ -27,6 +27,9 @@ DELTAT = 0.1          # pseudo time step at the start of the run
 # the 3D iteration rarely settles below the dptol movement threshold.
 ANNEAL_START = 0.4
 ANNEAL_HALF_LIFE = 0.1
+# Smallest finite-difference step in units of coordinate spacing (ulp).  Shorter
+# steps would measure rounding error in the distance function, not its slope.
+MIN_STEP_ULPS = 1e3
 _TET_EDGES = np.array([[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]])
 _TET_FACES = np.array([[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]])
 
@@ -87,7 +90,9 @@ def triangulate(p, domain, h0, geps):
     if len(p) < 4:
         return np.empty((0, 4), dtype=np.int64)
     try:
-        tets = Delaunay(p).simplices.astype(np.int64)
+        # Qhull works with squared coordinates, so far from the origin it loses
+        # the digits that separate neighbouring nodes unless p is centred.
+        tets = Delaunay(p - p.mean(axis=0)).simplices.astype(np.int64)
     except Exception:  # qhull fails on fully degenerate input
         return np.empty((0, 4), dtype=np.int64)
     cen = p[tets].mean(axis=1)
@@ -126,8 +131,9 @@ def _project(p, domain, h0):
     out = d > 0
     if not np.any(out):
         return p
-    deps = np.sqrt(np.finfo(float).eps) * h0
     q = p[out]
+    deps = max(np.sqrt(np.finfo(float).eps) * h0,
+               MIN_STEP_ULPS * np.spacing(np.max(np.abs(q))))
     dq = d[out]
     grad = np.empty_like(q)
     for k in range(3):
