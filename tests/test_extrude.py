@@ -30,6 +30,15 @@ def test_variable_depth_volume():
     assert m.volumes.sum() == pytest.approx(2.0)  # mean depth over unit square
 
 
+def test_surface_nodes_have_positive_zero_z(tmp_path):
+    m = am.extrude(nodes=NODES, triangles=TRIS, depth=np.array([1.0, 2.0, 3.0, 2.0]), layers=2)
+    surface = m.nodes[:4, 2]
+    assert np.all(surface == 0.0) and not np.any(np.signbit(surface))
+    f = tmp_path / "m.vtu"
+    m.to_vtu(f)
+    assert "-0" not in f.read_text().split()
+
+
 def test_errors():
     with pytest.raises(ValueError, match="node 2 has depth"):
         am.extrude(nodes=NODES, triangles=TRIS, depth=np.array([1, 1, 0, -1.0]), layers=2)
