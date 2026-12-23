@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 import admesh3d as am
+from admesh3d import vtu
 
 
 def _check(m, tmp_path):
@@ -39,3 +40,121 @@ def test_bad_file(tmp_path):
     f.write_text("<VTKFile type='PolyData'/>")
     with pytest.raises(ValueError):
         am.read_vtu(f)
+
+
+# Two tetrahedra on five nodes; each test below changes one thing in this file.
+GOOD = """<?xml version="1.0"?>
+<VTKFile type="UnstructuredGrid" version="0.1" byte_order="LittleEndian">
+<UnstructuredGrid><Piece NumberOfPoints="5" NumberOfCells="2">
+<Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">
+0 0 0 1 0 0 0 1 0 0 0 1 1 1 1</DataArray></Points>
+<Cells><DataArray type="Int64" Name="connectivity" format="ascii">0 1 2 3 1 2 3 4</DataArray>
+<DataArray type="Int64" Name="offsets" format="ascii">4 8</DataArray>
+<DataArray type="UInt8" Name="types" format="ascii">10 10</DataArray></Cells>
+<CellData><DataArray type="Float64" Name="quality" format="ascii">0.5 0.25</DataArray></CellData>
+</Piece></UnstructuredGrid></VTKFile>
+"""
+PIECE = GOOD[GOOD.index("<Piece"):GOOD.index("</UnstructuredGrid>")]
+POINTS = GOOD[GOOD.index("<Points>"):GOOD.index("<Cells>")]
+CELLS = GOOD[GOOD.index("<Cells>"):GOOD.index("<CellData>")]
+OFFSETS = '<DataArray type="Int64" Name="offsets" format="ascii">4 8</DataArray>'
+QUALITY = GOOD[GOOD.index("<CellData>") + 10:GOOD.index("</CellData>")]
+
+
+def _edited(tmp_path, old, new):
+    assert old in GOOD
+    f = tmp_path / "edited.vtu"
+    f.write_text(GOOD.replace(old, new, 1))
+    return f
+
+
+@pytest.mark.parametrize("old, new, cause", [
+    pytest.param(PIECE, PIECE + PIECE, "2 Piece elements", id="two pieces"),
+    pytest.param('NumberOfPoints="5"', "", "NumberOfPoints", id="no point count"),
+    pytest.param('NumberOfPoints="5"', 'NumberOfPoints="9"', "Points array has 15 values",
+                 id="point count too high"),
+    pytest.param('NumberOfCells="2"', "", "NumberOfCells", id="no cell count"),
+    pytest.param('NumberOfCells="2"', 'NumberOfCells="two"', "NumberOfCells .*'two'",
+                 id="cell count is text"),
+    pytest.param('NumberOfCells="2"', 'NumberOfCells="-2"', "NumberOfCells .*'-2'",
+                 id="cell count is negative"),
+    pytest.param(POINTS, "", "one Points in Piece, found 0", id="no Points"),
+    pytest.param(POINTS, POINTS + POINTS, "one Points in Piece, found 2", id="two Points"),
+    pytest.param("0 0 1 1 1 1", "0 0 1", "Points array has 12 values", id="last node missing"),
+    pytest.param("0 0 1 1 1 1", "0 0 1 1 1 x", "Points array holds an invalid value.*'x'",
+                 id="coordinate is text"),
+    pytest.param(CELLS, "", "one Cells in Piece, found 0", id="no Cells"),
+    pytest.param(OFFSETS, "", "'offsets' in Cells, found 0", id="no offsets"),
+    pytest.param(OFFSETS, OFFSETS + OFFSETS, "'offsets' in Cells, found 2", id="two offsets"),
+    pytest.param(">4 8<", ">3 8<", "offsets array does not match", id="offsets off by one"),
+    pytest.param(">4 8<", ">8 4<", "offsets array does not match", id="offsets reversed"),
+    pytest.param(">4 8<", ">4<", "offsets array has 1 values", id="offsets too short"),
+    pytest.param(">10 10<", ">10<", "types array has 1 values", id="types too short"),
+    pytest.param(">10 10<", ">10 10 10<", "types array has 3 values", id="types too long"),
+    pytest.param("1 2 3 4<", "1 2 3<", "connectivity array has 7 values",
+                 id="connectivity too short"),
+    pytest.param("1 2 3 4<", "1 2 3 5<", r"node index outside 0\.\.4", id="index too high"),
+    pytest.param("1 2 3 4<", "1 2 3 -1<", r"node index outside 0\.\.4", id="index negative"),
+    pytest.param("1 2 3 4<", "1 2 3 99999999999999999999<", "connectivity array holds an invalid",
+                 id="index over 64 bits"),
+    pytest.param("0.5 0.25", "0.5", "quality array has 1 values", id="quality too short"),
+    pytest.param("0.5 0.25", "0.5 abc", "quality array holds an invalid value.*'abc'",
+                 id="quality is text"),
+    pytest.param(QUALITY, QUALITY + QUALITY, "'quality' in CellData, found 2",
+                 id="two quality arrays"),
+    pytest.param(GOOD, "", "cannot parse the file as XML", id="empty file"),
+    pytest.param(GOOD, "hello", "cannot parse the file as XML", id="not XML"),
+    pytest.param("</Piece>", "", "cannot parse the file as XML", id="broken XML"),
+    pytest.param('version="1.0"', 'version="1.0" encoding="nonsense"',
+                 "cannot parse the file as XML", id="unknown text encoding"),
+])
+def test_malformed_file_raises_value_error_with_cause(tmp_path, old, new, cause):
+    f = _edited(tmp_path, old, new)
+    with pytest.raises(ValueError, match=cause):
+        am.read_vtu(f)
+
+
+@pytest.mark.parametrize("fmt", ["binary", "appended"])
+def test_encoded_file_is_refused_as_not_ascii(tmp_path, fmt):
+    f = _edited(tmp_path, GOOD, GOOD.replace('format="ascii"', f'format="{fmt}"'))
+    with pytest.raises(ValueError, match=f"{fmt}.*only ASCII .vtu files are supported"):
+        am.read_vtu(f)
+
+
+def test_raw_appended_file_is_refused_as_not_ascii(tmp_path):
+    f = tmp_path / "raw.vtu"
+    raw = b'<AppendedData encoding="raw">_\x00\x01\xff<</AppendedData></VTKFile>'
+    f.write_bytes(GOOD.encode().replace(b"</VTKFile>", raw))
+    with pytest.raises(ValueError, match="only ASCII .vtu files are supported"):
+        am.read_vtu(f)
+
+
+@pytest.mark.parametrize("old, new", [
+    pytest.param('NumberOfComponents="3"', 'Name="Points" NumberOfComponents="3"',
+                 id="points array named by VTK"),
+    pytest.param('NumberOfComponents="3" format="ascii"', 'NumberOfComponents="3"',
+                 id="format left at its default"),
+    pytest.param("1 1 1</DataArray>", '1 1 1<InformationKey name="L2_NORM_RANGE"/></DataArray>',
+                 id="VTK information key"),
+    pytest.param(OFFSETS, OFFSETS + '<DataArray Name="faces" format="binary">AA==</DataArray>',
+                 id="extra array in Cells"),
+    pytest.param(QUALITY, QUALITY + '<DataArray Name="id" format="ascii">7</DataArray>',
+                 id="extra array in CellData"),
+    pytest.param(POINTS, '<PointData><DataArray Name="quality">1</DataArray></PointData>' + POINTS,
+                 id="extra PointData"),
+])
+def test_valid_file_from_another_writer_is_read(tmp_path, old, new):
+    nodes, elements, element_type, quality = vtu.read_vtu(_edited(tmp_path, old, new))
+    assert np.array_equal(nodes, [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]])
+    assert np.array_equal(elements, [[0, 1, 2, 3], [1, 2, 3, 4]])
+    assert element_type == "tetra"
+    assert np.array_equal(quality, [0.5, 0.25])
+
+
+def test_file_without_quality_is_read(tmp_path):
+    assert vtu.read_vtu(_edited(tmp_path, QUALITY, ""))[3] is None
+
+
+def test_missing_file_stays_file_not_found(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        am.read_vtu(tmp_path / "missing.vtu")

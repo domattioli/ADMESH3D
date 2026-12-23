@@ -62,37 +62,84 @@ def write_vtu(path, nodes, elements, element_type, quality=None) -> None:
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
-def _read_array(parent, name, dtype):
-    for el in parent.iter("DataArray"):
-        if el.get("Name") == name or (name is None and el.get("Name") is None):
-            text = (el.text or "").split()
-            return np.array(text, dtype=dtype)
-    raise ValueError(f"vtu file has no DataArray {name!r}")
+def _only(parent, tag, name=None):
+    """Return the single child ``tag`` (with that ``Name``, if given) the reader needs."""
+    found = [el for el in parent.findall(tag) if name is None or el.get("Name") == name]
+    if len(found) != 1:
+        label = f"{tag} {name!r}" if name else tag
+        raise ValueError(f"vtu file needs exactly one {label} in {parent.tag}, "
+                         f"found {len(found)}")
+    return found[0]
+
+
+def _count(piece, name):
+    text = piece.get(name)
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        value = -1
+    if value < 0:
+        raise ValueError(f"vtu Piece needs {name} as an integer >= 0, got {text!r}")
+    return value
+
+
+def _values(el, label, dtype, size):
+    # VTK treats a DataArray without a format attribute as ASCII.
+    fmt = el.get("format", "ascii")
+    if fmt != "ascii":
+        raise ValueError(f"vtu {label} array has format {fmt!r}; "
+                         "only ASCII .vtu files are supported")
+    try:
+        values = np.array((el.text or "").split(), dtype=dtype)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError(f"vtu {label} array holds an invalid value: {exc}") from exc
+    if len(values) != size:
+        raise ValueError(f"vtu {label} array has {len(values)} values, expected {size}")
+    return values
 
 
 def read_vtu(path):
-    """Read an ASCII .vtu file; returns (nodes, elements, element_type, quality)."""
-    root = ET.parse(path).getroot()
-    piece = root.find("./UnstructuredGrid/Piece")
-    if piece is None:
+    """Read an ASCII .vtu file; returns (nodes, elements, element_type, quality).
+
+    A malformed or unsupported file raises ValueError.  Arrays the mesh does
+    not need are ignored.
+    """
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, LookupError) as exc:
+        # Raw appended data also ends up here, because it is not valid XML.
+        raise ValueError(f"cannot parse the file as XML ({exc}); "
+                         "only ASCII .vtu files are supported") from exc
+    pieces = root.findall("./UnstructuredGrid/Piece")
+    if not pieces:
         raise ValueError("not an UnstructuredGrid .vtu file")
-    n_cells = int(piece.get("NumberOfCells"))
-    nodes = _read_array(piece.find("Points"), None, float).reshape(-1, 3)
-    cells = piece.find("Cells")
-    conn = _read_array(cells, "connectivity", np.int64)
-    types = _read_array(cells, "types", np.int64)
-    if n_cells == 0 or len(types) == 0:
+    if len(pieces) > 1:
+        raise ValueError(f"vtu file has {len(pieces)} Piece elements; only one is supported")
+    piece = pieces[0]
+    n_nodes = _count(piece, "NumberOfPoints")
+    n_cells = _count(piece, "NumberOfCells")
+    # Other VTK writers name this array "Points"; write_vtu leaves it unnamed.
+    points = _only(_only(piece, "Points"), "DataArray")
+    nodes = _values(points, "Points", float, 3 * n_nodes).reshape(-1, 3)
+    cells = _only(piece, "Cells")
+    types = _values(_only(cells, "DataArray", "types"), "types", np.int64, n_cells)
+    if n_cells == 0:
         raise ValueError("vtu file has no cells")
     unique = set(types.tolist())
     if len(unique) != 1 or next(iter(unique)) not in _VTK_TO_TYPE:
         raise ValueError(f"unsupported or mixed cell types {sorted(unique)}")
     element_type = _VTK_TO_TYPE[next(iter(unique))]
-    elements = conn.reshape(n_cells, _NODES_PER_CELL[element_type])
+    k = _NODES_PER_CELL[element_type]
+    offsets = _values(_only(cells, "DataArray", "offsets"), "offsets", np.int64, n_cells)
+    if not np.array_equal(offsets, np.arange(1, n_cells + 1) * k):
+        raise ValueError(f"vtu offsets array does not match {k} nodes per {element_type}")
+    conn = _values(_only(cells, "DataArray", "connectivity"), "connectivity", np.int64,
+                   k * n_cells)
+    if conn.min() < 0 or conn.max() >= n_nodes:
+        raise ValueError(f"vtu connectivity array has a node index outside 0..{n_nodes - 1}")
+    elements = conn.reshape(n_cells, k)
     quality = None
     cell_data = piece.find("CellData")
-    if cell_data is not None:
-        try:
-            quality = _read_array(cell_data, "quality", float)
-        except ValueError:
-            quality = None
+    if cell_data is not None and cell_data.find("DataArray[@Name='quality']") is not None:
+        quality = _values(_only(cell_data, "DataArray", "quality"), "quality", float, n_cells)
     return nodes, elements, element_type, quality
