@@ -1,3 +1,6 @@
+import io
+import xml.etree.ElementTree as ET
+
 import numpy as np
 import pytest
 
@@ -174,3 +177,81 @@ def test_file_without_quality_is_read(tmp_path):
 def test_missing_file_stays_file_not_found(tmp_path):
     with pytest.raises(FileNotFoundError):
         am.read_vtu(tmp_path / "missing.vtu")
+
+
+def _tetra_mesh():
+    return am.Mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]],
+                   [[0, 1, 2, 3], [1, 2, 3, 4]], "tetra")
+
+
+def _wedge_mesh():
+    nodes = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
+    return am.extrude(nodes=nodes, triangles=np.array([[0, 1, 2], [0, 2, 3]]),
+                      depth=np.array([2.0, 3.0, 1 / 3, 0.1]), layers=3)
+
+
+def _bits(values):
+    return np.ascontiguousarray(values, dtype=np.float64).view(np.uint64)
+
+
+def test_floats_survive_round_trip_bit_for_bit(tmp_path):
+    special = [5e-324, -5e-324, 2.2250738585072014e-308, -0.0, 0.0, 1e300, -1e300,
+               np.finfo(float).max, 0.1, 1 / 3, np.nextafter(1.0, 2.0), -1e-300]
+    patterns = np.random.default_rng(0).integers(0, 2**64, 3000, dtype=np.uint64)
+    random = patterns.view(np.float64)
+    values = np.concatenate([special, random[np.isfinite(random)]])
+    nodes = values[:len(values) // 3 * 3].reshape(-1, 3)
+    f = tmp_path / "bits.vtu"
+    vtu.write_vtu(f, nodes, [[0, 1, 2, 3]], "tetra", quality=[5e-324])
+    read_nodes, _, _, quality = vtu.read_vtu(f)
+    assert np.array_equal(_bits(read_nodes), _bits(nodes))
+    assert np.array_equal(_bits(quality), _bits([5e-324]))
+
+
+@pytest.mark.parametrize("make, cell_type, k", [(_tetra_mesh, 10, 4), (_wedge_mesh, 13, 6)],
+                         ids=["tetra", "wedge"])
+def test_written_arrays_match_header_and_mesh(tmp_path, make, cell_type, k):
+    m = make()
+    f = tmp_path / "m.vtu"
+    m.to_vtu(f)
+    root = ET.parse(f).getroot()
+    assert root.attrib == {"type": "UnstructuredGrid", "version": "0.1",
+                           "byte_order": "LittleEndian"}
+    piece = root.find("UnstructuredGrid/Piece")
+    assert piece.attrib == {"NumberOfPoints": str(m.n_nodes), "NumberOfCells": str(m.n_elements)}
+    points = piece.find("Points/DataArray")
+    assert points.get("NumberOfComponents") == "3"
+    assert len(points.text.split()) == 3 * m.n_nodes
+    cells = {el.get("Name"): [int(v) for v in el.text.split()]
+             for el in piece.findall("Cells/DataArray")}
+    assert cells["connectivity"] == m.elements.ravel().tolist()
+    assert cells["offsets"] == [k * (i + 1) for i in range(m.n_elements)]
+    assert cells["types"] == [cell_type] * m.n_elements
+    quality = [float(v) for v in piece.find("CellData/DataArray[@Name='quality']").text.split()]
+    assert quality == m.quality.tolist()
+    assert {el.get("format") for el in root.iter("DataArray")} == {"ascii"}
+
+
+def test_binary_stream_round_trip():
+    m = _tetra_mesh()
+    stream = io.BytesIO()
+    m.to_vtu(stream)
+    stream.seek(0)
+    r = am.read_vtu(stream)
+    assert np.array_equal(r.nodes, m.nodes) and np.array_equal(r.elements, m.elements)
+
+
+@pytest.mark.parametrize("as_type", [str, lambda p: p], ids=["str", "Path"])
+def test_non_ascii_file_name(tmp_path, as_type):
+    f = as_type(tmp_path / "Fl\u00e4che \u7db2.vtu")
+    _tetra_mesh().to_vtu(f)
+    assert am.read_vtu(f).n_elements == 2
+
+
+def test_mesh_without_cells_is_written_but_refused_by_reader(tmp_path):
+    # The file cannot record the element type of a mesh that has no elements.
+    f = tmp_path / "empty.vtu"
+    am.Mesh(np.eye(3), np.empty((0, 4), int), "tetra").to_vtu(f)
+    assert ET.parse(f).getroot().find("UnstructuredGrid/Piece").get("NumberOfCells") == "0"
+    with pytest.raises(ValueError, match="vtu file has no cells"):
+        am.read_vtu(f)
