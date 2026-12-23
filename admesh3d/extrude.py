@@ -13,6 +13,10 @@ def sigma_extrude(nodes2d: np.ndarray, triangles: np.ndarray, depth: np.ndarray,
     Wedge (t, k) is stored at row ``k*T + t`` as
     [lower triangle (layer k+1), upper triangle (layer k)], which has a
     positive signed volume under the internal convention.
+
+    Every 2D node is extruded, also one that no triangle uses, because the
+    numbering above needs all N.  Such a node gives ``layers + 1`` 3D nodes that
+    belong to no wedge.
     """
     n = len(nodes2d)
     t = len(triangles)

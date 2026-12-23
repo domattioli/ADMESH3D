@@ -40,7 +40,11 @@ def wedge_signed_volumes(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
 
 
 def tet_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
-    """Normalized radius ratio 3*r_in/R_circ (1 for a regular tetrahedron)."""
+    """Normalized radius ratio 3*r_in/R_circ (1 for a regular tetrahedron).
+
+    The ratio is unsigned: an inverted tet scores the same as its mirror image.
+    Use :func:`tet_signed_volumes` to check orientation.  A flat tet scores 0.
+    """
     p = nodes[elements]
     a, b, c = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], p[:, 3] - p[:, 0]
     vol = np.abs(np.einsum("ij,ij->i", np.cross(a, b), c)) / 6.0
@@ -89,7 +93,14 @@ def wedge_aspect(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
 
 
 def wedge_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
-    """min(q_tri_top, q_tri_bot) * min(t/l, l/t); 0 for non-positive volume."""
+    """min(q_tri_top, q_tri_bot) * min(t/l, l/t); 0 for non-positive volume.
+
+    ``t`` is the mean length of the three side edges and ``l`` the mean length
+    of the six triangle edges.  The metric does not see lean or pinching: a
+    wedge whose side edges are far from perpendicular to its triangles can
+    score 1, and one side edge may shrink to almost zero while the mean hides
+    it.
+    """
     q_tri, t, ell = _wedge_parts(nodes, elements)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where((t > 0) & (ell > 0), np.minimum(t / ell, ell / t), 0.0)
@@ -105,7 +116,11 @@ def _format_quality(q: float) -> str:
 
 @dataclass(frozen=True)
 class QualityReport:
-    """Summary of element quality (all quality values lie in [0, 1])."""
+    """Summary of element quality (all quality values lie in [0, 1]).
+
+    ``q_worst5`` is the mean quality of the worst 5 percent of the elements,
+    with that count rounded up, so it covers at least one element.
+    """
     n_nodes: int
     n_elements: int
     element_type: str
