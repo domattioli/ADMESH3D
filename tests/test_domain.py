@@ -132,3 +132,43 @@ def test_validation():
         FunctionDomain(lambda p: p[:, 0], ((0, 0, 0), (np.inf, 1, 1)))
     with pytest.raises(ValueError, match="axis"):
         Cylinder((0, 0, 0), 1, 1, axis="w")
+
+
+def test_primitives_do_not_share_the_callers_arrays():
+    lo, hi, center = np.zeros(3), np.ones(3), np.zeros(3)
+    box, ball, cyl = Box(lo, hi), Sphere(center, 1), Cylinder(center, 1, 2)
+    lo += 5
+    hi += 7
+    center += 9
+    assert box.bbox == ((0, 0, 0), (1, 1, 1))
+    assert box.volume == 1.0
+    assert ball.bbox == cyl.bbox == ((-1, -1, -1), (1, 1, 1))
+
+
+@pytest.mark.parametrize("bad", [
+    True, np.True_, "1", None, [1.0], np.array([1.0]), np.array([1.0, 2.0]), 1 + 0j,
+    0, -1, np.nan, np.inf,
+], ids=repr)
+def test_radius_and_height_must_be_positive_numbers(bad):
+    with pytest.raises(ValueError, match="radius must be finite and > 0"):
+        Sphere((0, 0, 0), bad)
+    with pytest.raises(ValueError, match="radius must be finite and > 0"):
+        Cylinder((0, 0, 0), bad, 1)
+    with pytest.raises(ValueError, match="height must be finite and > 0"):
+        Cylinder((0, 0, 0), 1, bad)
+
+
+@pytest.mark.parametrize("good", [
+    2, 2.0, np.int32(2), np.uint8(2), np.float32(2), np.float64(2), np.array(2), np.array(2.0),
+], ids=lambda v: type(v).__name__)
+def test_radius_and_height_accept_numpy_scalars(good):
+    c = Cylinder((0, 0, 0), good, good)
+    assert (Sphere((0, 0, 0), good).radius, c.radius, c.height) == (2.0, 2.0, 2.0)
+    assert type(c.radius) is type(c.height) is float
+
+
+def test_cylinder_follows_a_changed_axis():
+    c = Cylinder((0, 0, 0), 1.0, 4.0)
+    c.axis = "x"
+    assert c.bbox == ((-2, -1, -1), (2, 1, 1))
+    assert c.sdf(np.array([[1.5, 0, 0], [0, 0, 1.5]])).tolist() == [-0.5, 0.5]

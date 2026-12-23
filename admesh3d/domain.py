@@ -13,12 +13,22 @@ import numpy as np
 
 
 def _vec3(value, name: str) -> np.ndarray:
-    arr = np.asarray(value, dtype=float)
+    # Copy, so a later change to the caller's array does not move the domain.
+    arr = np.array(value, dtype=float)
     if arr.shape != (3,):
         raise ValueError(f"{name} must have 3 components, got shape {arr.shape}")
     if not np.all(np.isfinite(arr)):
         raise ValueError(f"{name} must be finite")
     return arr
+
+
+def _positive(value, name: str) -> float:
+    arr = np.asarray(value)
+    # Kinds i, u and f only: bool, str, None and lists are not a length.
+    number = float(arr) if arr.ndim == 0 and arr.dtype.kind in "iuf" else np.nan
+    if not (np.isfinite(number) and number > 0):
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    return number
 
 
 def _as_bbox(lo: np.ndarray, hi: np.ndarray):
@@ -94,9 +104,7 @@ class Sphere(Domain):
 
     def __init__(self, center, radius):
         self.center = _vec3(center, "center")
-        if not (np.isfinite(radius) and radius > 0):
-            raise ValueError("radius must be finite and > 0")
-        self.radius = float(radius)
+        self.radius = _positive(radius, "radius")
 
     def sdf(self, p):
         return np.linalg.norm(np.asarray(p, dtype=float) - self.center, axis=1) - self.radius
@@ -115,16 +123,16 @@ class Cylinder(Domain):
 
     def __init__(self, center, radius, height, axis: str = "z"):
         self.center = _vec3(center, "center")
-        if not (np.isfinite(radius) and radius > 0):
-            raise ValueError("radius must be finite and > 0")
-        if not (np.isfinite(height) and height > 0):
-            raise ValueError("height must be finite and > 0")
+        self.radius = _positive(radius, "radius")
+        self.height = _positive(height, "height")
         if axis not in ("x", "y", "z"):
             raise ValueError("axis must be 'x', 'y' or 'z'")
-        self.radius = float(radius)
-        self.height = float(height)
         self.axis = axis
-        self._k = "xyz".index(axis)
+
+    @property
+    def _k(self) -> int:
+        """Coordinate index of the axis, read each time so ``axis`` can change."""
+        return ("x", "y", "z").index(self.axis)
 
     def sdf(self, p):
         q = np.asarray(p, dtype=float) - self.center
