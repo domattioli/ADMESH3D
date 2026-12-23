@@ -3,6 +3,24 @@
 A domain has a signed distance function (negative inside), a bounding box and
 an optional analytic volume.  Domains can be combined with ``|`` (union),
 ``&`` (intersection) and ``-`` (difference).
+
+Limits of the set operations
+----------------------------
+A set operation takes the smaller or larger of the two distances.  The result
+is zero on every surface that both operands share, also where that surface
+does not bound the result.  The mesher then leaves out elements next to this
+false surface, or keeps nodes on it, and gives no warning: two half cubes that
+only touch lose 5 % of the volume at ``h_max=0.2``.  Do not let surfaces
+coincide.  Below, ``h`` is ``h_min`` if a ``size_fn`` is given, else ``h_max``.
+
+* Union: let the operands overlap by at least ``0.2 * h``.  In measurements at
+  ``h`` 0.1 and 0.2, with and without a ``size_fn``, this recovered the full
+  volume; ``0.15 * h`` did not.
+* Difference: let the cutter extend past the surface of the first operand by at
+  least ``0.5 * h``.  ``0.2 * h`` was not enough in every measurement.
+
+A set operation has no fixed points, so the corners of a ``Box`` operand and
+new corners where surfaces cross are not guaranteed to be nodes of the mesh.
 """
 from __future__ import annotations
 
@@ -62,7 +80,10 @@ class Domain(ABC):
         return None
 
     def fixed_points(self) -> np.ndarray:
-        """Points that must be nodes of the mesh, shape (m, 3)."""
+        """Points that must be nodes of the mesh, shape (m, 3).
+
+        Empty by default, and always empty for a set operation.
+        """
         return np.empty((0, 3))
 
     def __or__(self, other: "Domain") -> "Domain":
