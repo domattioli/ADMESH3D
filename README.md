@@ -72,6 +72,10 @@ layers are revealed from the innermost layer outward. The test suite under
   does not guarantee a minimum element quality.
 - Input domains are signed distance functions or extruded 2D triangle meshes. Arbitrary CAD
   surfaces and STL files are not read.
+- Set operations on solids whose faces coincide can lose volume without a warning: a unit cube
+  made of two half cubes that share a face has volume 0.945 at `h_max=0.2`. Let the operands of a
+  union overlap by at least 0.2 times the element size (`h_min` with a `size_fn`, else `h_max`),
+  and push a cutter past the surface it cuts by at least 0.5 times that size.
 - Output is ASCII `.vtu` only. No ADCIRC 3D file format is written.
 - The `admesh2D` link is optional and tested only by a smoke test.
 
