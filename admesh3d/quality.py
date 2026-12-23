@@ -44,7 +44,8 @@ def tet_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
         r_in = 3.0 * vol / area
         r_circ = np.linalg.norm(num, axis=1) / (12.0 * vol)
         q = 3.0 * r_in / r_circ
-    return np.where(np.isfinite(q) & (vol > 0), q, 0.0)
+    # Rounding can lift a near-regular tet slightly above 1.
+    return np.where(np.isfinite(q) & (vol > 0), np.minimum(q, 1.0), 0.0)
 
 
 def _tri_quality(p0, p1, p2):
@@ -86,6 +87,11 @@ def wedge_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
     return np.clip(np.nan_to_num(q), 0.0, 1.0)
 
 
+def _format_quality(q: float) -> str:
+    """Four decimals; scientific below 0.001, where those lose the value."""
+    return f"{q:.2e}" if 0.0 < q < 1e-3 else f"{q:.4f}"
+
+
 @dataclass(frozen=True)
 class QualityReport:
     """Summary of element quality (all quality values lie in [0, 1])."""
@@ -102,9 +108,9 @@ class QualityReport:
             ("element type", self.element_type),
             ("nodes", f"{self.n_nodes}"),
             ("elements", f"{self.n_elements}"),
-            ("q_min", f"{self.q_min:.4f}"),
-            ("q_mean", f"{self.q_mean:.4f}"),
-            ("q_worst5", f"{self.q_worst5:.4f}"),
+            ("q_min", _format_quality(self.q_min)),
+            ("q_mean", _format_quality(self.q_mean)),
+            ("q_worst5", _format_quality(self.q_worst5)),
             ("total volume", f"{self.total_volume:.6g}"),
         ]
         width = max(len(k) for k, _ in rows)
@@ -113,6 +119,8 @@ class QualityReport:
 
 def make_report(nodes, elements, element_type) -> QualityReport:
     """Build a QualityReport for a tetra or wedge mesh."""
+    if len(elements) == 0:
+        raise ValueError("mesh has no elements")
     if element_type == "tetra":
         q = tet_quality(nodes, elements)
         vol = tet_signed_volumes(nodes, elements)
