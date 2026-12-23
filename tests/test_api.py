@@ -1,5 +1,6 @@
 import re
 import warnings
+from fractions import Fraction
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,6 +23,44 @@ U = Box((0, 0, 0), (1, 1, 1))
 def test_bad_scalars(kw, msg):
     with pytest.raises(ValueError, match=msg):
         tetrahedralize(U, **kw)
+
+
+NOT_A_SIZE = [None, "0.3", True, np.True_, 1j, [0.3], 0, -1, np.nan, np.inf, 10 ** 400]
+NOT_AN_INTEGER = [None, "3", True, np.True_, 1.5, 2.0, np.float64(2), np.nan, np.inf, [1], -1]
+
+
+@pytest.mark.parametrize("name,bad", [
+    ("h_max", NOT_A_SIZE), ("h_min", NOT_A_SIZE[1:]),      # h_min=None is the default
+    ("ttol", NOT_A_SIZE), ("dptol", NOT_A_SIZE),
+    ("max_iter", [*NOT_AN_INTEGER, 0]), ("max_nodes", [*NOT_AN_INTEGER, 0]),
+    ("callback_every", [*NOT_AN_INTEGER, 0]), ("seed", NOT_AN_INTEGER),
+], ids=lambda v: v if isinstance(v, str) else "")
+def test_error_names_the_argument_and_its_value(name, bad):
+    for value in bad:
+        with pytest.raises(ValueError) as err:
+            tetrahedralize(U, **{"h_max": 0.3, name: value})
+        assert str(err.value).startswith(f"{name} must be a")
+        assert str(err.value).endswith(f"got {value!r}")
+
+
+@pytest.mark.parametrize("name", ["size_fn", "callback"])
+def test_functions_must_be_callable(name):
+    with pytest.raises(TypeError, match=f"{name} must be callable, got float"):
+        tetrahedralize(U, h_min=0.3, h_max=0.3, **{name: 0.2})
+
+
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_numpy_scalars_and_fractions_are_accepted():
+    plain = {"h_max": 0.25, "h_min": 0.125, "ttol": 0.125, "dptol": 0.0625, "max_iter": 20,
+             "max_nodes": 5000, "seed": 3, "callback_every": 5}
+    want = tetrahedralize(U, size_fn=_uniform(0.25), **plain)
+    for real in (np.float16, np.float32, np.float64, np.longdouble, Fraction):
+        for integer in (np.int16, np.int64, np.uint16):
+            kw = {k: (real if isinstance(v, float) else integer)(v) for k, v in plain.items()}
+            assert _same_mesh(tetrahedralize(U, size_fn=_uniform(0.25), **kw), want)
+    square = am.extrude(nodes=SQUARE, triangles=SQUARE_TRIS, depth=np.float32(2),
+                        layers=np.int16(3))
+    assert square.n_elements == 6 and square.volumes.sum() == pytest.approx(2.0)
 
 
 @pytest.mark.parametrize("fn", [
@@ -220,6 +259,36 @@ def test_keyword_only():
         tetrahedralize(U, 0.1)
     with pytest.raises(TypeError):
         am.extrude(np.zeros((3, 2)), np.array([[0, 1, 2]]), np.ones(3), 5)
+
+
+@pytest.mark.parametrize("bbox,msg", [
+    (None, "bbox must be"), (5, "bbox must be"), ("ab", "bbox must be"),
+    (((-1, -1), (1, 1)), "bbox must be"), (((-1,) * 4, (1,) * 4), "bbox must be"),
+    (((-1,) * 3, (1,) * 3, (2,) * 3), "bbox must be"),
+    (((-1,) * 3, (1, 1, np.inf)), "bbox is not finite"),
+    (((1,) * 3, (-1,) * 3), "domain is empty or its bbox is degenerate"),
+])
+def test_bbox_of_a_custom_domain_is_checked(bbox, msg):
+    ball = _CustomBall(in_place=False)
+    ball.bbox = bbox
+    with pytest.raises(ValueError, match=msg):
+        tetrahedralize(ball, h_max=0.3)
+
+
+def test_no_elements_message_names_the_cause():
+    ball = Sphere((0, 0, 0), 1.0)
+    scaled = FunctionDomain(lambda p: 0.01 * ball.sdf(p), ball.bbox)
+    with pytest.raises(ValueError, match="spacing 0.4; use a smaller h_max, or.*true distance"):
+        tetrahedralize(scaled, h_max=0.4)
+    with pytest.raises(ValueError, match="spacing 0.3; use a smaller h_min"):
+        tetrahedralize(scaled, h_min=0.3, h_max=0.4, size_fn=_uniform(0.3))
+
+
+def test_node_cap_hint_names_the_size_that_counts():
+    with pytest.raises(ValueError, match="increase h_max or max_nodes"):
+        tetrahedralize(U, h_max=0.1, max_nodes=10)
+    with pytest.raises(ValueError, match="increase h_min, size_fn or max_nodes"):
+        tetrahedralize(U, h_min=0.1, h_max=0.2, size_fn=_uniform(0.1), max_nodes=10)
 
 
 def test_non_domain_rejected():

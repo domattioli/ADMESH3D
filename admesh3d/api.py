@@ -120,10 +120,27 @@ def read_vtu(path) -> Mesh:
 # ---------------------------------------------------------------- validation
 
 def _finite_pos(value, name):
-    if (isinstance(value, bool) or not isinstance(value, numbers.Real)
-            or not np.isfinite(value) or value <= 0):
-        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
-    return float(value)
+    number = np.nan
+    if isinstance(value, numbers.Real) and not isinstance(value, bool):
+        try:
+            number = float(value)
+        except OverflowError:       # an int or Fraction beyond the float range
+            number = np.inf
+    if not (np.isfinite(number) and number > 0):
+        raise ValueError(f"{name} must be a finite number > 0, got {value!r}")
+    return number
+
+
+def _integer(value, name, minimum):
+    if (isinstance(value, bool) or not isinstance(value, numbers.Integral)
+            or value < minimum):
+        raise ValueError(f"{name} must be an integer >= {minimum}, got {value!r}")
+    return int(value)
+
+
+def _optional_callable(value, name):
+    if value is not None and not callable(value):
+        raise TypeError(f"{name} must be callable, got {type(value).__name__}")
 
 
 def _may_write_points(domain: Domain) -> bool:
@@ -170,11 +187,18 @@ class _CheckedDomain(Domain):
 
 
 def _sample_grid(domain: Domain):
-    lo, hi = (np.array(b, dtype=float) for b in domain.bbox)
+    bbox = domain.bbox
+    try:
+        lo, hi = (np.array(b, dtype=float) for b in bbox)
+    except (TypeError, ValueError):
+        lo = hi = np.empty(0)
+    if lo.shape != (3,) or hi.shape != (3,):
+        raise ValueError("bbox must be ((xmin, ymin, zmin), (xmax, ymax, zmax))")
     if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
         raise ValueError("bbox is not finite")
     if not np.all(hi > lo):
-        raise ValueError("bbox is degenerate (needs hi > lo in every coordinate)")
+        raise ValueError("domain is empty or its bbox is degenerate "
+                         "(needs hi > lo in every coordinate)")
     axes = [np.linspace(lo[k], hi[k], 33) for k in range(3)]
     pts = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
     pts = np.vstack([pts, 0.5 * (lo + hi)])
@@ -230,14 +254,27 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
 
     Without ``size_fn`` the target edge length is ``h_max``.  With ``size_fn``
     the sizes are clipped to ``[h_min, h_max]``, so give ``h_min`` too: it
-    defaults to ``h_max``, which leaves ``size_fn`` no effect.  ``domain.sdf``
-    must be finite in the bbox and also a little outside it.  A ``FunctionDomain`` thinner
-    than bbox/32 everywhere may be falsely rejected as having no interior.
+    defaults to ``h_max``, which leaves ``size_fn`` no effect.  The seed spacing
+    is capped at a quarter of the smallest bbox side, with a warning.
+
+    ``max_nodes`` (default 1,000,000) limits the estimated node count, not the
+    exact one.  At most ``max_iter`` (default 1000) iterations run.  The nodes
+    are triangulated again after a move of ``ttol`` (default 0.1) and the run
+    ends when no interior node moves more than ``dptol`` (default 0.001) in one
+    iteration, both relative to the seed spacing.  The same ``seed`` (default 0)
+    gives the same mesh.  ``callback(iteration, nodes)`` runs before the first
+    iteration and then every ``callback_every`` (default 10) iterations.
+
+    ``domain.sdf`` must be finite in the bbox and also a little outside it.  The
+    domain is first sampled on a 33 x 33 x 33 grid over its bbox, so any domain
+    thinner than bbox/32 everywhere may be rejected as having no interior.
     Never returns an element with non-positive volume.
     """
     if not isinstance(domain, Domain):
         raise TypeError("domain must be an admesh3d Domain")
     domain = _CheckedDomain(domain)
+    _optional_callable(size_fn, "size_fn")
+    _optional_callable(callback, "callback")
     h_max = _finite_pos(h_max, "h_max")
     if size_fn is not None and h_min is None:
         warnings.warn("size_fn has no effect without h_min: sizes are clipped to "
@@ -246,13 +283,12 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     h_min = h_max if h_min is None else _finite_pos(h_min, "h_min")
     if h_min > h_max:
         raise ValueError(f"h_min ({h_min}) > h_max ({h_max})")
-    if isinstance(max_iter, bool) or not isinstance(max_iter, numbers.Integral) or max_iter < 1:
-        raise ValueError("max_iter must be >= 1")
-    for name, v in (("ttol", ttol), ("dptol", dptol)):
-        if not (isinstance(v, numbers.Real) and np.isfinite(v) and v > 0):
-            raise ValueError("ttol/dptol must be > 0")
-    if not isinstance(max_nodes, numbers.Integral) or max_nodes < 1:
-        raise ValueError("max_nodes must be a positive integer")
+    max_iter = _integer(max_iter, "max_iter", 1)
+    max_nodes = _integer(max_nodes, "max_nodes", 1)
+    seed = _integer(seed, "seed", 0)
+    callback_every = _integer(callback_every, "callback_every", 1)
+    ttol = _finite_pos(ttol, "ttol")
+    dptol = _finite_pos(dptol, "dptol")
     fn = _checked_size_fn(size_fn) if size_fn is not None else None
 
     lo, hi, pts, d = _sample_grid(domain)
@@ -262,7 +298,8 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     est = estimate_nodes(domain, pts, d, h_min, h_max, fn, h0)
     if est > max_nodes:
         # A larger h_max does not help once the cap sets the spacing.
-        hint = ("increase h_max or max_nodes" if h0 == h_base else
+        sizes = "h_max" if fn is None else "h_min, size_fn"
+        hint = (f"increase {sizes} or max_nodes" if h0 == h_base else
                 f"increase max_nodes (seed spacing is capped at {cap:g}, a quarter "
                 "of the smallest bbox side)")
         raise ValueError(f"estimated {est:.0f} nodes exceeds max_nodes={max_nodes}; {hint}")
@@ -273,12 +310,13 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     # Without size_fn the mesher only uses ratios of h_max to itself, so h0 can
     # stand in for an extreme h_max whose cube would overflow there.
     h_top = h0 if fn is None and h_max > 1e90 else h_max
-    res = distmesh3d(domain, h0, h_min, h_top, size_fn=fn, max_iter=int(max_iter),
-                     ttol=float(ttol), dptol=float(dptol), seed=int(seed),
-                     callback=callback, callback_every=int(callback_every))
+    res = distmesh3d(domain, h0, h_min, h_top, size_fn=fn, max_iter=max_iter,
+                     ttol=ttol, dptol=dptol, seed=seed,
+                     callback=callback, callback_every=callback_every)
     if len(res.tets) == 0:
-        raise ValueError("meshing produced no elements; h_max is probably too "
-                         "large for this domain")
+        name = "h_max" if fn is None else "h_min"
+        raise ValueError(f"meshing produced no elements at seed spacing {h0:g}; use a "
+                         f"smaller {name}, or check that sdf returns a true distance")
     if not res.converged:
         warnings.warn(f"max_iter={max_iter} reached before node movement fell below "
                       "dptol*h0", ConvergenceWarning, stacklevel=2)
@@ -293,9 +331,7 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
 
 def extrude(mesh2d=None, *, nodes=None, triangles=None, depth=None, layers: int) -> Mesh:
     """Extrude a 2D triangle mesh into sigma-layer wedges (z from -depth to 0)."""
-    if isinstance(layers, bool) or not isinstance(layers, numbers.Integral) or layers < 1:
-        raise ValueError("layers must be an integer >= 1")
-    layers = int(layers)
+    layers = _integer(layers, "layers", 1)
     sign_hint = ""
     if mesh2d is not None:
         if nodes is not None or triangles is not None:
