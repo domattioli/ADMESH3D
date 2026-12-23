@@ -124,19 +124,29 @@ def _checked_size_fn(size_fn):
     return wrapped
 
 
-def estimate_nodes(domain, pts, d, h_min, h_max, size_fn) -> float:
-    """Estimated node count (research R9)."""
+def estimate_nodes(domain, pts, d, h_min, h_max, size_fn, h0=None) -> float:
+    """Estimated node count (research R9).
+
+    ``h0`` is the spacing of the seed lattice.  It defaults to the requested
+    size; pass it when it is capped below that size, because the node count
+    follows the lattice.
+    """
+    if h0 is None:
+        h0 = h_max if size_fn is None else h_min
     lo, hi = (np.array(b, dtype=float) for b in domain.bbox)
     inside = d < 0
     vol = domain.volume
-    if vol is None:
-        vol = float(np.prod(hi - lo)) * float(np.mean(inside))
-    if size_fn is None:
-        tets = vol / (h_max ** 3 / (6 * np.sqrt(2)))
-    else:
+    # Work with ratios: the cube of a very large or small length overflows.
+    with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
+        cells = float(np.prod((hi - lo) / h0))
+        fill = np.nan if vol is None else float(vol / np.prod(hi - lo))
+    if not (np.isfinite(fill) and fill > 0):
+        fill = float(np.mean(inside))      # no usable volume: use the sample grid
+    tets = cells * fill * 6 * np.sqrt(2)
+    if size_fn is not None:
         h = np.clip(size_fn(pts[inside]), h_min, h_max)
-        tets = float(np.mean(1.0 / h ** 3)) * vol * 6 * np.sqrt(2)
-    return tets / 5.5
+        tets *= float(np.mean((h_min / h) ** 3))
+    return float(tets / 5.5)
 
 
 def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
@@ -168,20 +178,24 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     fn = _checked_size_fn(size_fn) if size_fn is not None else None
 
     lo, hi, pts, d = _sample_grid(domain)
-    est = estimate_nodes(domain, pts, d, h_min, h_max, fn)
-    if est > max_nodes:
-        raise ValueError(f"estimated {est:.0f} nodes exceeds max_nodes={max_nodes}; "
-                         "increase h_max or max_nodes")
-
     h_base = h_min if fn is not None else h_max
     cap = float(np.min(hi - lo)) / 4.0
-    h0 = h_base
-    if h0 > cap:
-        h0 = cap
+    h0 = min(h_base, cap)
+    est = estimate_nodes(domain, pts, d, h_min, h_max, fn, h0)
+    if est > max_nodes:
+        # A larger h_max does not help once the cap sets the spacing.
+        hint = ("increase h_max or max_nodes" if h0 == h_base else
+                f"increase max_nodes (seed spacing is capped at {cap:g}, a quarter "
+                "of the smallest bbox side)")
+        raise ValueError(f"estimated {est:.0f} nodes exceeds max_nodes={max_nodes}; {hint}")
+    if h0 < h_base:
         warnings.warn(f"element size {h_base} exceeds a quarter of the smallest bbox "
                       f"side; seed spacing capped at {cap:g}", UserWarning, stacklevel=2)
 
-    res = distmesh3d(domain, h0, h_min, h_max, size_fn=fn, max_iter=int(max_iter),
+    # Without size_fn the mesher only uses ratios of h_max to itself, so h0 can
+    # stand in for an extreme h_max whose cube would overflow there.
+    h_top = h0 if fn is None and h_max > 1e90 else h_max
+    res = distmesh3d(domain, h0, h_min, h_top, size_fn=fn, max_iter=int(max_iter),
                      ttol=float(ttol), dptol=float(dptol), seed=int(seed),
                      callback=callback, callback_every=int(callback_every))
     if len(res.tets) == 0:

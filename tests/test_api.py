@@ -1,3 +1,6 @@
+import re
+import warnings
+
 import numpy as np
 import pytest
 
@@ -54,6 +57,78 @@ def test_node_estimate_close():
     est = estimate_nodes(U, pts, d, 0.1, 0.1, None)
     actual = tetrahedralize(U, h_max=0.1).n_nodes
     assert 0.5 * actual <= est <= 2 * actual
+
+
+class _StopError(Exception):
+    """Raised from a callback to end a run once the seeds are known."""
+
+
+def _seed_count(domain, **kw):
+    seen = []
+
+    def stop(it, p):
+        seen.append(len(p))
+        raise _StopError
+
+    with warnings.catch_warnings(), pytest.raises(_StopError):
+        warnings.simplefilter("ignore", UserWarning)
+        tetrahedralize(domain, callback=stop, **kw)
+    return seen[0]
+
+
+SLAB = Box((0, 0, 0), (1, 1, 0.1))
+
+
+def _uniform(h):
+    return lambda p: np.full(len(p), h)
+
+
+@pytest.mark.parametrize("kw", [
+    {"h_max": 0.2}, {"h_max": 0.3, "h_min": 0.2, "size_fn": _uniform(0.2)},
+])
+def test_max_nodes_holds_when_seed_spacing_is_capped(kw):
+    # The slab is 0.1 thick, so the seed spacing is capped at 0.025.
+    seeds = _seed_count(SLAB, **kw)
+    with pytest.raises(ValueError, match="capped at 0.025") as err:
+        tetrahedralize(SLAB, max_nodes=1000, **kw)
+    est = int(re.search(r"estimated (\d+) nodes", str(err.value)).group(1))
+    assert 0.5 * seeds <= est <= 2 * seeds
+    assert "increase h_max" not in str(err.value)
+
+
+class _BallWithVolume(Sphere):
+    """Unit ball that reports a given analytic volume."""
+
+    volume = None
+
+    def __init__(self, volume):
+        super().__init__((0, 0, 0), 1.0)
+        self.volume = volume
+
+
+@pytest.mark.parametrize("volume", [np.nan, np.inf, 0.0, -5.0])
+def test_unusable_volume_falls_back_to_sampled_estimate(volume):
+    # The exact volume gives 239 nodes, the sample grid a little less.
+    with pytest.raises(ValueError, match=r"estimated 2\d\d nodes"):
+        tetrahedralize(_BallWithVolume(volume), h_max=0.3, max_nodes=10)
+
+
+@pytest.mark.parametrize("h_max", [1e103, 1e300])
+def test_h_max_whose_cube_overflows_gives_coarse_mesh(h_max):
+    with pytest.warns(UserWarning, match="capped") as record:
+        m = tetrahedralize(U, h_max=h_max)
+    assert not [w for w in record if issubclass(w.category, RuntimeWarning)]
+    # Any h_max above the cap means a seed spacing of 0.25.
+    same = tetrahedralize(U, h_max=0.25)
+    np.testing.assert_allclose(m.nodes, same.nodes, atol=1e-9)
+
+
+@pytest.mark.filterwarnings("ignore:overflow")      # from Box.volume itself
+@pytest.mark.parametrize("side", [1e-120, 1e120])
+def test_node_estimate_does_not_depend_on_length_unit(side):
+    box = Box((0, 0, 0), (side, side, side))
+    _, _, pts, d = _sample_grid(box)
+    assert estimate_nodes(box, pts, d, 0.1 * side, 0.1 * side, None) == pytest.approx(1543, rel=0.2)
 
 
 def test_huge_h_max_gives_coarse_mesh():
