@@ -17,7 +17,7 @@ def sigma_extrude(nodes2d: np.ndarray, triangles: np.ndarray, depth: np.ndarray,
     n = len(nodes2d)
     t = len(triangles)
     frac = np.arange(layers + 1, dtype=float)[:, None] / layers        # (L+1, 1)
-    z = -frac * depth[None, :]                                          # (L+1, N)
+    z = 0.0 - frac * depth[None, :]                 # (L+1, N); 0.0 - x avoids -0.0
     xy = np.broadcast_to(nodes2d[None, :, :], (layers + 1, n, 2))
     nodes = np.concatenate([xy, z[:, :, None]], axis=2).reshape(-1, 3)
     k = np.arange(layers, dtype=np.int64)[:, None, None]
