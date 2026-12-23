@@ -296,6 +296,7 @@ def extrude(mesh2d=None, *, nodes=None, triangles=None, depth=None, layers: int)
     if isinstance(layers, bool) or not isinstance(layers, numbers.Integral) or layers < 1:
         raise ValueError("layers must be an integer >= 1")
     layers = int(layers)
+    sign_hint = ""
     if mesh2d is not None:
         if nodes is not None or triangles is not None:
             raise ValueError("pass either mesh2d or nodes/triangles, not both")
@@ -308,6 +309,7 @@ def extrude(mesh2d=None, *, nodes=None, triangles=None, depth=None, layers: int)
                 depth = mesh2d.depth
             elif getattr(mesh2d, "bathymetry", None) is not None:
                 depth = -np.asarray(mesh2d.bathymetry, dtype=float)
+                sign_hint = "; depth is -bathymetry, so bathymetry must be negative"
     if nodes is None or triangles is None:
         raise ValueError("nodes and triangles are required")
     if depth is None:
@@ -332,12 +334,22 @@ def extrude(mesh2d=None, *, nodes=None, triangles=None, depth=None, layers: int)
     bad = np.flatnonzero(~(depth > 0) | ~np.isfinite(depth))
     if len(bad):
         i = int(bad[0])
-        raise ValueError(f"node {i} has depth {depth[i]:g} <= 0")
+        raise ValueError(f"node {i} has depth {depth[i]:g} <= 0{sign_hint}"
+                         if np.isfinite(depth[i]) else
+                         f"node {i} has depth {depth[i]:g}, which is not finite")
     xy = nodes[:, :2]
+    bad = np.flatnonzero(~np.isfinite(xy).all(axis=1))
+    if len(bad):
+        raise ValueError(f"node {bad[0]} has a non-finite x or y coordinate")
     a, b, c = (xy[triangles[:, j]] for j in range(3))
-    area2 = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
-    if np.any(area2 == 0) or not np.all(np.isfinite(area2)):
-        raise ValueError(f"triangle {int(np.flatnonzero(area2 == 0)[0])} is degenerate")
+    with np.errstate(over="ignore", invalid="ignore"):
+        area2 = ((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1])
+                 - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+    bad = np.flatnonzero((area2 == 0) | ~np.isfinite(area2))
+    if len(bad):
+        i = int(bad[0])
+        raise ValueError(f"triangle {i} is degenerate" if area2[i] == 0 else
+                         f"triangle {i} is too large: its area overflows")
     cw = area2 < 0
     triangles = triangles.copy()
     triangles[cw] = triangles[cw][:, [0, 2, 1]]

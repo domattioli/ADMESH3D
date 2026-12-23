@@ -1,5 +1,6 @@
 import re
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -299,3 +300,47 @@ def test_mesh_equality_compares_arrays():
     assert Mesh(TET_NODES, empty[0], "tetra") != Mesh(TET_NODES, empty[1], "wedge")
     with pytest.raises(TypeError, match="unhashable"):
         hash(m)
+
+
+SQUARE = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float)
+SQUARE_TRIS = np.array([[0, 1, 2], [0, 2, 3]])
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+@pytest.mark.parametrize("axis", [0, 1])
+def test_extrude_names_the_node_that_is_not_finite(value, axis):
+    nodes = SQUARE.copy()
+    nodes[2, axis] = value
+    with pytest.raises(ValueError, match="node 2 has a non-finite x or y"):
+        am.extrude(nodes=nodes, triangles=SQUARE_TRIS, depth=1.0, layers=2)
+    unused = np.vstack([SQUARE, nodes[2]])
+    with pytest.raises(ValueError, match="node 4 has a non-finite x or y"):
+        am.extrude(nodes=unused, triangles=SQUARE_TRIS, depth=1.0, layers=2)
+
+
+def test_extrude_ignores_the_third_node_column():
+    nodes = np.c_[SQUARE, np.full(4, np.nan)]
+    m = am.extrude(nodes=nodes, triangles=SQUARE_TRIS, depth=1.0, layers=2)
+    assert m.volumes.sum() == pytest.approx(1.0)
+
+
+def test_extrude_names_the_bad_triangle():
+    with pytest.raises(ValueError, match="triangle 0 is too large"):
+        am.extrude(nodes=SQUARE * 1e200, triangles=SQUARE_TRIS, depth=1.0, layers=1)
+    with pytest.raises(ValueError, match="triangle 1 is degenerate"):
+        am.extrude(nodes=SQUARE, triangles=[[0, 1, 2], [0, 2, 2]], depth=1.0, layers=1)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_extrude_depth_that_is_not_finite(value):
+    with pytest.raises(ValueError, match="node 1 has depth .*not finite") as err:
+        am.extrude(nodes=SQUARE, triangles=SQUARE_TRIS, depth=[1, value, 1, 1], layers=1)
+    assert "<= 0" not in str(err.value)
+
+
+def test_extrude_sign_hint_only_for_bathymetry():
+    mesh2d = SimpleNamespace(nodes=SQUARE, elements=SQUARE_TRIS, bathymetry=np.full(4, 4.0))
+    with pytest.raises(ValueError, match="node 0 has depth -4 <= 0; .*bathymetry must be neg"):
+        am.extrude(mesh2d, layers=1)
+    with pytest.raises(ValueError, match="node 0 has depth -4 <= 0$"):
+        am.extrude(mesh2d, depth=-4.0, layers=1)
