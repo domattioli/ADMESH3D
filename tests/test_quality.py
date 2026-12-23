@@ -52,6 +52,50 @@ def test_inverted_wedge_quality_zero():
     assert wedge_quality(mirror, np.array([[0, 1, 2, 3, 4, 5]]))[0] == 0.0
 
 
+# Numberings of one wedge that keep its volume positive: three rotations, and
+# the same three after swapping bottom and top.
+WEDGE_RENUMBERINGS = np.array([[0, 1, 2, 3, 4, 5], [1, 2, 0, 4, 5, 3], [2, 0, 1, 5, 3, 4],
+                               [3, 5, 4, 0, 2, 1], [5, 4, 3, 2, 1, 0], [4, 3, 5, 1, 0, 2]])
+
+# The top triangle is turned and stretched, so no side face is planar.
+TWISTED_WEDGE = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0],
+                          [0.3, -0.2, 1], [1.1, 0.5, 1.2], [-0.4, 0.8, 0.9]])
+
+
+def _isoparametric_wedge_volume(p):
+    """Integrate the Jacobian of the 6-node wedge map with exact quadrature."""
+    g = 0.5 / np.sqrt(3.0)
+    total = 0.0
+    for r, s in ((1 / 6, 1 / 6), (2 / 3, 1 / 6), (1 / 6, 2 / 3)):
+        for t in (0.5 - g, 0.5 + g):
+            grads = np.array([[t - 1, t - 1, r + s - 1], [1 - t, 0, -r], [0, 1 - t, -s],
+                              [-t, -t, 1 - r - s], [t, 0, r], [0, t, s]])
+            total += np.linalg.det(p.T @ grads) / 12.0
+    return total
+
+
+def test_nonplanar_wedge_volume_is_isoparametric_for_every_numbering():
+    expected = _isoparametric_wedge_volume(TWISTED_WEDGE)
+    assert expected > 0.1
+    for numbering in WEDGE_RENUMBERINGS:
+        assert _isoparametric_wedge_volume(TWISTED_WEDGE[numbering]) == pytest.approx(expected)
+    np.testing.assert_allclose(wedge_signed_volumes(TWISTED_WEDGE, WEDGE_RENUMBERINGS),
+                               expected, rtol=1e-13)
+
+
+def test_wedges_sharing_a_nonplanar_face_fill_their_union():
+    # The block 0 <= y <= 1, 0 <= z <= 1, 0 <= x <= 1 + 0.4 z has flat outer faces and
+    # volume 1.2.  Its two wedges share the face 0-2-6-4, whose corners are not coplanar.
+    p = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+                  [0, 0, 1], [1.4, 0, 1], [1.4, 1, 1], [0, 1, 1]], float)
+    assert abs(np.linalg.det(p[[2, 6, 4]] - p[0])) > 0.1
+    first, second = np.array([0, 1, 2, 4, 5, 6]), np.array([0, 2, 3, 4, 6, 7])
+    for i in WEDGE_RENUMBERINGS:
+        for j in WEDGE_RENUMBERINGS:
+            total = wedge_signed_volumes(p, np.array([first[i], second[j]])).sum()
+            assert total == pytest.approx(1.2, rel=1e-13)
+
+
 def _cleaned(domain_h, domain):
     import warnings
     from admesh3d import ConvergenceWarning, tetrahedralize
