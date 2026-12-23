@@ -50,9 +50,14 @@ def write_vtu(path, nodes, elements, element_type, quality=None) -> None:
     if elements.ndim != 2 or elements.shape[1] != k:
         raise ValueError(f"elements must have shape (E, {k}) for {element_type}, "
                          f"got {elements.shape}")
+    if elements.dtype.kind == "O":
+        elements = np.array(elements.ravel().tolist()).reshape(elements.shape)
     if elements.size:
-        if not np.issubdtype(elements.dtype, np.integer):
+        if elements.dtype.kind not in "iuf":
             raise ValueError(f"elements must be integer indices, got dtype {elements.dtype}")
+        if elements.dtype.kind == "f" and not np.all(elements == np.floor(elements)):
+            raise ValueError(f"elements must be integer indices, got dtype {elements.dtype} "
+                             "with a fractional or NaN value")
         # Checked before the cast: a large uint64 index would wrap to a negative one.
         if elements.min() < 0 or elements.max() >= len(nodes):
             raise ValueError("element indices out of range")

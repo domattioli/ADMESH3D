@@ -49,6 +49,12 @@ CORNERS = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], float)
                  id="flat elements"),
     pytest.param(CORNERS, [[0.9, 1.9, 2.9, 3.9]], None, "integer indices, got dtype float64",
                  id="fractional indices"),
+    pytest.param(CORNERS, [[0, 1, 2, np.nan]], None, "fractional or NaN value", id="NaN index"),
+    pytest.param(CORNERS, [[0, 1, 2, np.inf]], None, "indices out of range", id="infinite index"),
+    pytest.param(CORNERS, [["0", "1", "2", "3"]], None, "integer indices, got dtype",
+                 id="indices as text"),
+    pytest.param(CORNERS, np.array([[0, 1, 2, None]]), None, "integer indices, got dtype object",
+                 id="missing index"),
     pytest.param(CORNERS, [[0, 1, 2, 4]], None, "indices out of range", id="index too high"),
     pytest.param(CORNERS, [[0, 1, 2, -1]], None, "indices out of range", id="index negative"),
     pytest.param(CORNERS, np.array([[0, 1, 2, 2**64 - 1]], np.uint64), None,
@@ -65,6 +71,14 @@ def test_writer_refuses_invalid_input_and_keeps_old_file(tmp_path, nodes, elemen
     with pytest.raises(ValueError, match=cause):
         vtu.write_vtu(f, nodes, elements, "tetra", quality)
     assert f.read_text() == "earlier result"
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.float64, object])
+def test_writer_accepts_whole_number_indices_of_any_numeric_type(tmp_path, dtype):
+    elements = np.array([[0, 1, 2, 3]])
+    vtu.write_vtu(tmp_path / "int.vtu", CORNERS, elements, "tetra")
+    vtu.write_vtu(tmp_path / "other.vtu", CORNERS, elements.astype(dtype), "tetra")
+    assert (tmp_path / "other.vtu").read_bytes() == (tmp_path / "int.vtu").read_bytes()
 
 
 def test_bad_file(tmp_path):
