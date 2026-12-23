@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from admesh3d.api import tetrahedralize
 from admesh3d.domain import (Box, Cylinder, FunctionDomain, Sphere)
 
 
@@ -53,6 +54,67 @@ def test_function_domain():
                        ((-1, -1, -1), (1, 1, 1)))
     assert d.sdf(np.zeros((1, 3)))[0] == pytest.approx(-1)
     assert d.volume is None
+
+
+BALL_BBOX = ((-1, -1, -1), (1, 1, 1))
+
+
+def test_function_domain_sdf_cannot_modify_the_points():
+    def in_place(p):
+        p -= 0.25
+        return np.linalg.norm(p, axis=1) - 0.5
+
+    p = np.array([[0.25, 0.25, 0.25], [1.25, 0.25, 0.25]])
+    before = p.copy()
+    d = FunctionDomain(in_place, BALL_BBOX)
+    assert d.sdf(p).tolist() == [-0.5, 0.5]
+    assert (d | Sphere((9, 9, 9), 1)).sdf(p).tolist() == [-0.5, 0.5]
+    assert np.array_equal(p, before)
+
+
+def test_function_domain_in_place_sdf_meshes_like_a_pure_one():
+    scale = np.array([1, 1, 0.9])
+
+    def in_place(p):
+        p /= scale
+        return (np.linalg.norm(p, axis=1) - 1) * 0.9
+
+    def pure(p):
+        return (np.linalg.norm(p / scale, axis=1) - 1) * 0.9
+
+    bbox = ((-1, -1, -0.9), (1, 1, 0.9))
+    a, b = (tetrahedralize(FunctionDomain(f, bbox), h_max=0.4, max_iter=50)
+            for f in (in_place, pure))
+    assert np.array_equal(a.nodes, b.nodes)
+    assert np.array_equal(a.elements, b.elements)
+
+
+@pytest.mark.parametrize("bbox", [
+    ((1, 1, 1), (-1, -1, -1)), ((-1, -1, 1), (1, 1, -1)), ((0, 0, 0), (1, 1, 0)),
+])
+def test_function_domain_rejects_bbox_without_volume(bbox):
+    with pytest.raises(ValueError, match="bbox is degenerate"):
+        FunctionDomain(lambda p: np.linalg.norm(p, axis=1) - 1, bbox)
+
+
+@pytest.mark.parametrize("sdf", [
+    lambda p: float(np.linalg.norm(p) - 1),
+    lambda p: np.linalg.norm(p, axis=1, keepdims=True) - 1,
+    lambda p: np.zeros(len(p) + 1),
+    lambda p: None,
+], ids=["scalar", "column", "too long", "none"])
+def test_function_domain_rejects_wrong_sdf_shape(sdf):
+    d = FunctionDomain(sdf, BALL_BBOX)
+    p = np.zeros((4, 3))
+    ball = Sphere((0, 0, 0), 1)
+    for combined in (d, d | ball, ball & d, ball - d):
+        with pytest.raises(ValueError, match="wrong shape"):
+            combined.sdf(p)
+
+
+def test_function_domain_rejects_non_callable_sdf():
+    with pytest.raises(TypeError, match="sdf must be callable"):
+        FunctionDomain(5, BALL_BBOX)
 
 
 def test_validation():

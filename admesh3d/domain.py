@@ -181,9 +181,15 @@ class Difference(_Binary):
 
 
 class FunctionDomain(Domain):
-    """Domain defined by a user supplied signed distance function and bbox."""
+    """Domain defined by a user supplied signed distance function and bbox.
+
+    ``sdf`` gets its own copy of the points, shape (n, 3), and must return n
+    distances, shape (n,).
+    """
 
     def __init__(self, sdf: Callable[[np.ndarray], np.ndarray], bbox):
+        if not callable(sdf):
+            raise TypeError(f"sdf must be callable, got {type(sdf).__name__}")
         try:
             lo, hi = bbox
             lo = np.asarray(lo, dtype=float)
@@ -193,11 +199,22 @@ class FunctionDomain(Domain):
         if lo.shape != (3,) or hi.shape != (3,) or not (
                 np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))):
             raise ValueError("bbox must be finite with 3 components per corner")
+        if not np.all(hi > lo):
+            raise ValueError("bbox is degenerate (needs hi > lo in every coordinate)")
         self._sdf = sdf
         self._bbox = _as_bbox(lo, hi)
 
     def sdf(self, p):
-        return np.asarray(self._sdf(np.asarray(p, dtype=float)), dtype=float)
+        # Copy, so an in-place operation in the user function cannot move the
+        # caller's points (the mesher passes its own node array).
+        pts = np.array(p, dtype=float)
+        expected = (len(pts),)
+        d = np.asarray(self._sdf(pts), dtype=float)
+        # Check here: a set operation would broadcast a wrong shape silently.
+        if d.shape != expected:
+            raise ValueError("sdf returned an array of the wrong shape "
+                             f"{d.shape}, expected {expected}")
+        return d
 
     @property
     def bbox(self):
