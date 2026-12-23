@@ -36,12 +36,36 @@ def _array(parent, name, dtype, values, fmt, components=None):
 
 
 def write_vtu(path, nodes, elements, element_type, quality=None) -> None:
-    """Write a mesh as an ASCII .vtu file."""
+    """Write a mesh as an ASCII .vtu file.
+
+    Invalid input raises ValueError before the file is opened.
+    """
     if element_type not in _TYPE_TO_VTK:
         raise ValueError(f"unsupported element_type {element_type!r}")
-    nodes = np.asarray(nodes, dtype=float)
-    elements = np.asarray(elements, dtype=np.int64)
     k = _NODES_PER_CELL[element_type]
+    nodes = np.asarray(nodes, dtype=float)
+    if nodes.ndim != 2 or nodes.shape[1] != 3:
+        raise ValueError(f"nodes must have shape (N, 3), got {nodes.shape}")
+    elements = np.asarray(elements)
+    if elements.ndim != 2 or elements.shape[1] != k:
+        raise ValueError(f"elements must have shape (E, {k}) for {element_type}, "
+                         f"got {elements.shape}")
+    if elements.dtype.kind == "O":
+        elements = np.array(elements.ravel().tolist()).reshape(elements.shape)
+    if elements.size:
+        if elements.dtype.kind not in "iuf":
+            raise ValueError(f"elements must be integer indices, got dtype {elements.dtype}")
+        if elements.dtype.kind == "f" and not np.all(elements == np.floor(elements)):
+            raise ValueError(f"elements must be integer indices, got dtype {elements.dtype} "
+                             "with a fractional or NaN value")
+        # Checked before the cast: a large uint64 index would wrap to a negative one.
+        if elements.min() < 0 or elements.max() >= len(nodes):
+            raise ValueError("element indices out of range")
+    elements = elements.astype(np.int64, copy=False)
+    if quality is not None:
+        quality = np.asarray(quality, dtype=float)
+        if quality.shape != (len(elements),):
+            raise ValueError(f"quality must have shape ({len(elements)},), got {quality.shape}")
     root = ET.Element("VTKFile", {"type": "UnstructuredGrid", "version": "0.1",
                                   "byte_order": "LittleEndian"})
     grid = ET.SubElement(root, "UnstructuredGrid")
@@ -57,7 +81,7 @@ def write_vtu(path, nodes, elements, element_type, quality=None) -> None:
     _array(cells, "types", "UInt8", types, "%d")
     if quality is not None:
         cell_data = ET.SubElement(piece, "CellData", {"Scalars": "quality"})
-        _array(cell_data, "quality", "Float64", np.asarray(quality, dtype=float), "%.17g")
+        _array(cell_data, "quality", "Float64", quality, "%.17g")
     ET.indent(root)
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
