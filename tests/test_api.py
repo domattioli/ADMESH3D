@@ -413,3 +413,31 @@ def test_extrude_sign_hint_only_for_bathymetry():
         am.extrude(mesh2d, layers=1)
     with pytest.raises(ValueError, match="node 0 has depth -4 <= 0$"):
         am.extrude(mesh2d, depth=-4.0, layers=1)
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
+def test_sdf_may_be_non_finite_clear_of_the_domain(value):
+    # The seed lattice reaches a little outside the bbox, but no node does here.
+    def sdf(p):
+        d = np.linalg.norm(p, axis=1) - 1.0
+        return np.where(np.any(np.abs(p) > 1.2, axis=1), value, d)
+
+    bbox = ((-1.2,) * 3, (1.2,) * 3)
+    m = tetrahedralize(FunctionDomain(sdf, bbox), h_max=0.35, max_iter=300)
+    clean = tetrahedralize(FunctionDomain(lambda p: np.linalg.norm(p, axis=1) - 1.0, bbox),
+                           h_max=0.35, max_iter=300)
+    assert m == clean
+
+
+def test_huge_bbox_is_refused_before_it_overflows():
+    side = 1e120
+    with pytest.raises(ValueError, match="bbox has a coordinate beyond 1e"):
+        tetrahedralize(Box((0, 0, 0), (side,) * 3), h_max=0.25 * side)
+
+
+def test_custom_volume_may_be_a_one_element_array():
+    class Ball(Sphere):
+        volume = np.array([4.19])
+
+    m = tetrahedralize(Ball((0, 0, 0), 1.0), h_max=0.5)
+    assert np.all(m.volumes > 0)

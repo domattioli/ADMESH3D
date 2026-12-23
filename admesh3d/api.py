@@ -9,7 +9,8 @@ from typing import Callable
 import numpy as np
 
 from .distmesh3d import distmesh3d
-from .domain import Box, Cylinder, Difference, Domain, Intersection, Sphere, Union
+from .domain import (Box, Cylinder, Difference, Domain, FunctionDomain, Intersection,
+                     Sphere, Union)
 from .errors import ConvergenceWarning
 from .extrude import sigma_extrude
 from .quality import (QualityReport, make_report, tet_quality, tet_signed_volumes,
@@ -143,11 +144,11 @@ def _optional_callable(value, name):
         raise TypeError(f"{name} must be callable, got {type(value).__name__}")
 
 
-def _may_write_points(domain: Domain) -> bool:
-    """False for domains built only from types whose sdf never writes to ``p``."""
-    if type(domain) in (Union, Intersection, Difference):
-        return _may_write_points(domain.a) or _may_write_points(domain.b)
-    return type(domain) not in (Box, Sphere, Cylinder)
+# The sdf of these types never writes to the points it is given: the first three do
+# not modify them, the others hand a copy to user code or to their operands.
+_READ_ONLY_DOMAINS = (Box, Sphere, Cylinder, Union, Intersection, Difference, FunctionDomain)
+# Coordinates beyond this overflow in cubes of lengths, and Qhull then crashes.
+_MAX_COORDINATE = 1e90
 
 
 class _CheckedDomain(Domain):
@@ -161,7 +162,7 @@ class _CheckedDomain(Domain):
         self._domain = domain
         # The mesher passes its own node array, so user code gets a copy.  The
         # seed lattice is large: do not copy it when nobody writes to it.
-        self._copy = _may_write_points(domain)
+        self._copy = type(domain) not in _READ_ONLY_DOMAINS
 
     def sdf(self, p):
         n = len(p)
@@ -169,9 +170,13 @@ class _CheckedDomain(Domain):
         if d.shape != (n,):
             raise ValueError("sdf returned an array of the wrong shape "
                              f"{d.shape}, expected ({n},)")
-        if not np.all(np.isfinite(d)):
-            raise ValueError("sdf returned non-finite values; it must be finite in "
-                             "the bbox and also a little outside it")
+        bad = ~np.isfinite(d)
+        if np.any(bad):
+            lo, hi = self.bbox
+            if np.any(np.all((p[bad] >= lo) & (p[bad] <= hi), axis=1)):
+                raise ValueError("sdf returned non-finite values inside the bbox")
+            # The domain lies in its bbox, so these points are outside the domain.
+            d = np.where(bad, np.inf, d)
         return d
 
     @property
@@ -234,7 +239,7 @@ def estimate_nodes(domain, pts, d, h_min, h_max, size_fn, h0=None) -> float:
     # Work with ratios: the cube of a very large or small length overflows.
     with np.errstate(over="ignore", under="ignore", divide="ignore", invalid="ignore"):
         cells = float(np.prod((hi - lo) / h0))
-        fill = np.nan if vol is None else float(vol / np.prod(hi - lo))
+        fill = np.nan if vol is None else float(np.squeeze(vol) / np.prod(hi - lo))
     if not (np.isfinite(fill) and fill > 0):
         fill = float(np.mean(inside))      # no usable volume: use the sample grid
     tets = cells * fill * 6 * np.sqrt(2)
@@ -265,9 +270,10 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     gives the same mesh.  ``callback(iteration, nodes)`` runs before the first
     iteration and then every ``callback_every`` (default 10) iterations.
 
-    ``domain.sdf`` must be finite in the bbox and also a little outside it.  The
-    domain is first sampled on a 33 x 33 x 33 grid over its bbox, so any domain
-    thinner than bbox/32 everywhere may be rejected as having no interior.
+    ``domain.sdf`` must be finite in the bbox and, where the bbox touches the
+    domain, also a little outside it.  The domain is first sampled on a
+    33 x 33 x 33 grid over its bbox, so any domain thinner than bbox/32
+    everywhere may be rejected as having no interior.
     Never returns an element with non-positive volume.
     """
     if not isinstance(domain, Domain):
@@ -292,6 +298,8 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     fn = _checked_size_fn(size_fn) if size_fn is not None else None
 
     lo, hi, pts, d = _sample_grid(domain)
+    if max(np.max(np.abs(lo)), np.max(np.abs(hi))) > _MAX_COORDINATE:
+        raise ValueError(f"bbox has a coordinate beyond {_MAX_COORDINATE:g}")
     h_base = h_min if fn is not None else h_max
     cap = float(np.min(hi - lo)) / 4.0
     h0 = min(h_base, cap)

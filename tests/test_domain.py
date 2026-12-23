@@ -5,7 +5,7 @@ import pytest
 from scipy.spatial import cKDTree
 
 from admesh3d.api import tetrahedralize
-from admesh3d.domain import (Box, Cylinder, FunctionDomain, Sphere)
+from admesh3d.domain import (Box, Cylinder, Domain, FunctionDomain, Sphere)
 
 
 def test_box_sdf_sign_and_bbox():
@@ -414,3 +414,24 @@ def test_overlapping_operands_recover_the_full_volume():
     past = 0.5 * h
     cut = Box((0, 0, 0), (1, 1, 1)) - Box((0.5, -past, -past), (1 + past, 1 + past, 1 + past))
     assert tetrahedralize(cut, h_max=h).volumes.sum() == pytest.approx(0.5, rel=1e-2)
+
+
+class _InPlaceBall(Domain):
+    """Unit ball at (5, 5, 5) whose sdf overwrites the points it is given."""
+    bbox = ((4.0, 4.0, 4.0), (6.0, 6.0, 6.0))
+
+    def sdf(self, p):
+        p -= 5.0
+        return np.linalg.norm(p, axis=1) - 1.0
+
+
+@pytest.mark.parametrize("combine", [lambda a, b: a | b, lambda a, b: a & b, lambda a, b: a - b],
+                         ids=["union", "intersection", "difference"])
+def test_operand_that_writes_to_the_points_does_not_disturb_the_other(combine):
+    ball, other = Sphere((5, 5, 5), 1.0), Sphere((5.8, 5, 5), 1.0)
+    points = np.random.default_rng(0).uniform(4, 7, size=(200, 3))
+    before = points.copy()
+    for first, second, expected in ((_InPlaceBall(), other, combine(ball, other)),
+                                    (other, _InPlaceBall(), combine(other, ball))):
+        np.testing.assert_allclose(combine(first, second).sdf(points), expected.sdf(before))
+        assert np.array_equal(points, before)
