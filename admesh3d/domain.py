@@ -236,6 +236,13 @@ class FunctionDomain(Domain):
 
     ``sdf`` gets its own copy of the points, shape (n, 3), and must return n
     distances, shape (n,).
+
+    ``sdf`` must be a real distance or steeper: near the surface its value must
+    change by at least 1 per unit of length.  If it changes more slowly, the
+    mesher leaves out elements at the surface and gives no warning.  Measured
+    on a ball, a cube and a drilled ball at coarse ``h_max`` with a true
+    distance times 0.7, 0.5 and 0.3, the volume was up to 1.5 %, 15 % and 29 %
+    too small.  Factors from 2 to 100 kept it within 1.5 %.
     """
 
     def __init__(self, sdf: Callable[[np.ndarray], np.ndarray], bbox):
