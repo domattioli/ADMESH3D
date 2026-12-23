@@ -1,3 +1,5 @@
+import operator
+
 import numpy as np
 import pytest
 
@@ -172,3 +174,49 @@ def test_cylinder_follows_a_changed_axis():
     c.axis = "x"
     assert c.bbox == ((-2, -1, -1), (2, 1, 1))
     assert c.sdf(np.array([[1.5, 0, 0], [0, 0, 1.5]])).tolist() == [-0.5, 0.5]
+
+
+SOLID = Box((-1, -1, -1), (1, 1, 1))
+EMPTY_X = Sphere((0, 0, 0), 1) & Sphere((5, 0, 0), 1)
+EMPTY_X_FAR = Sphere((8, 0, 0), 1) & Sphere((13, 0, 0), 1)
+EMPTY_Y = Sphere((0, 0, 0), 1) & Sphere((0, 5, 0), 1)
+EMPTY_TOUCHING = Box((0, 0, 0), (1, 1, 1)) & Box((1, 0, 0), (2, 1, 1))
+
+
+@pytest.mark.parametrize("empty", [
+    EMPTY_X, EMPTY_TOUCHING, EMPTY_X | EMPTY_X_FAR, EMPTY_X | EMPTY_Y, EMPTY_Y - SOLID,
+], ids=["disjoint", "touching", "union, same axis", "union, two axes", "difference"])
+def test_union_bbox_ignores_an_empty_operand(empty):
+    small = Box((-100, 0, 0), (-99, 1, 1))
+    assert (empty | small).bbox == (small | empty).bbox == small.bbox
+    assert (empty | small | empty | SOLID).bbox == ((-100, -1, -1), (1, 1, 1))
+    assert (small - empty).bbox == small.bbox
+
+
+@pytest.mark.parametrize("empty", [
+    EMPTY_X | EMPTY_X_FAR, EMPTY_X_FAR | EMPTY_X, EMPTY_X | EMPTY_Y, EMPTY_X | EMPTY_TOUCHING,
+    EMPTY_X & SOLID, SOLID & EMPTY_X, EMPTY_X & EMPTY_Y, EMPTY_X - SOLID, EMPTY_X - EMPTY_X,
+    (EMPTY_X | EMPTY_Y) & SOLID, (EMPTY_X | EMPTY_X_FAR) | (EMPTY_Y - SOLID),
+], ids=["a|b", "b|a", "two axes", "touching", "empty & solid", "solid & empty", "empty & empty",
+        "empty - solid", "empty - empty", "nested &", "nested |"])
+def test_operations_on_empty_domains_stay_empty(empty):
+    lo, hi = np.array(empty.bbox)
+    assert np.any(hi <= lo)
+    with pytest.raises(ValueError, match="degenerate"):
+        tetrahedralize(empty, h_max=0.5)
+
+
+def test_union_with_an_empty_operand_meshes_like_the_solid_alone():
+    ball = Sphere((-100, 0, 0), 1)
+    a, b = (tetrahedralize(d, h_max=0.4, max_iter=50) for d in (EMPTY_X | ball, ball))
+    assert np.array_equal(a.nodes, b.nodes)
+    assert np.array_equal(a.elements, b.elements)
+
+
+@pytest.mark.parametrize("other", [3, None, "x", np.zeros(2), Sphere], ids=repr)
+def test_set_operations_reject_other_types(other):
+    for op in (operator.or_, operator.and_, operator.sub):
+        with pytest.raises(TypeError, match="unsupported operand"):
+            op(SOLID, other)
+        with pytest.raises(TypeError):
+            op(other, SOLID)

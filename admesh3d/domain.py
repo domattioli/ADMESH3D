@@ -35,6 +35,11 @@ def _as_bbox(lo: np.ndarray, hi: np.ndarray):
     return (tuple(float(v) for v in lo), tuple(float(v) for v in hi))
 
 
+def _is_empty_bbox(bbox) -> bool:
+    lo, hi = bbox
+    return bool(np.any(np.less_equal(hi, lo)))
+
+
 class Domain(ABC):
     """Abstract 3D domain described by a signed distance function."""
 
@@ -45,7 +50,11 @@ class Domain(ABC):
     @property
     @abstractmethod
     def bbox(self):
-        """Bounding box ``((xmin, ymin, zmin), (xmax, ymax, zmax))``."""
+        """Bounding box ``((xmin, ymin, zmin), (xmax, ymax, zmax))``.
+
+        A box with max <= min in some coordinate means that the domain is
+        empty, for example the intersection of two balls far apart.
+        """
 
     @property
     def volume(self):
@@ -57,12 +66,18 @@ class Domain(ABC):
         return np.empty((0, 3))
 
     def __or__(self, other: "Domain") -> "Domain":
+        if not isinstance(other, Domain):
+            return NotImplemented
         return Union(self, other)
 
     def __and__(self, other: "Domain") -> "Domain":
+        if not isinstance(other, Domain):
+            return NotImplemented
         return Intersection(self, other)
 
     def __sub__(self, other: "Domain") -> "Domain":
+        if not isinstance(other, Domain):
+            return NotImplemented
         return Difference(self, other)
 
 
@@ -165,7 +180,14 @@ class Union(_Binary):
 
     @property
     def bbox(self):
-        (alo, ahi), (blo, bhi) = self.a.bbox, self.b.bbox
+        a, b = self.a.bbox, self.b.bbox
+        # An empty operand adds nothing, and its inverted bbox would stretch
+        # the union.  When both are empty the bbox of ``a`` keeps it empty.
+        if _is_empty_bbox(b):
+            b = a
+        elif _is_empty_bbox(a):
+            a = b
+        (alo, ahi), (blo, bhi) = a, b
         return (tuple(np.minimum(alo, blo).tolist()), tuple(np.maximum(ahi, bhi).tolist()))
 
 
