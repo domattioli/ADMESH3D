@@ -58,6 +58,7 @@ PIECE = GOOD[GOOD.index("<Piece"):GOOD.index("</UnstructuredGrid>")]
 POINTS = GOOD[GOOD.index("<Points>"):GOOD.index("<Cells>")]
 CELLS = GOOD[GOOD.index("<Cells>"):GOOD.index("<CellData>")]
 OFFSETS = '<DataArray type="Int64" Name="offsets" format="ascii">4 8</DataArray>'
+EMPTY_PIECE = '<Piece NumberOfPoints="0" NumberOfCells="0"/>'
 QUALITY = GOOD[GOOD.index("<CellData>") + 10:GOOD.index("</CellData>")]
 
 
@@ -97,11 +98,6 @@ def _edited(tmp_path, old, new):
     pytest.param("1 2 3 4<", "1 2 3 -1<", r"node index outside 0\.\.4", id="index negative"),
     pytest.param("1 2 3 4<", "1 2 3 99999999999999999999<", "connectivity array holds an invalid",
                  id="index over 64 bits"),
-    pytest.param("0.5 0.25", "0.5", "quality array has 1 values", id="quality too short"),
-    pytest.param("0.5 0.25", "0.5 abc", "quality array holds an invalid value.*'abc'",
-                 id="quality is text"),
-    pytest.param(QUALITY, QUALITY + QUALITY, "'quality' in CellData, found 2",
-                 id="two quality arrays"),
     pytest.param(GOOD, "", "cannot parse the file as XML", id="empty file"),
     pytest.param(GOOD, "hello", "cannot parse the file as XML", id="not XML"),
     pytest.param("</Piece>", "", "cannot parse the file as XML", id="broken XML"),
@@ -142,6 +138,10 @@ def test_raw_appended_file_is_refused_as_not_ascii(tmp_path):
                  id="extra array in CellData"),
     pytest.param(POINTS, '<PointData><DataArray Name="quality">1</DataArray></PointData>' + POINTS,
                  id="extra PointData"),
+    pytest.param('NumberOfComponents="3" format="ascii"', 'NumberOfComponents="3" format=" ASCII "',
+                 id="format in capitals"),
+    pytest.param(PIECE, PIECE + EMPTY_PIECE, id="second piece without cells"),
+    pytest.param(PIECE, EMPTY_PIECE + PIECE, id="first piece without cells"),
 ])
 def test_valid_file_from_another_writer_is_read(tmp_path, old, new):
     nodes, elements, element_type, quality = vtu.read_vtu(_edited(tmp_path, old, new))
@@ -149,6 +149,22 @@ def test_valid_file_from_another_writer_is_read(tmp_path, old, new):
     assert np.array_equal(elements, [[0, 1, 2, 3], [1, 2, 3, 4]])
     assert element_type == "tetra"
     assert np.array_equal(quality, [0.5, 0.25])
+
+
+@pytest.mark.parametrize("stored", [
+    pytest.param(QUALITY.replace('type="Float64"', 'type="Float64" NumberOfComponents="3"')
+                 .replace("0.5 0.25", "1 2 3 4 5 6"), id="vector"),
+    pytest.param(QUALITY.replace("ascii", "binary"), id="binary"),
+    pytest.param(QUALITY.replace("Float64", "String").replace("0.5 0.25", "98 0"), id="string"),
+    pytest.param(QUALITY.replace("0.5 0.25", "0.5"), id="too short"),
+    pytest.param(QUALITY.replace("0.5 0.25", "0.5 abc"), id="text"),
+    pytest.param(QUALITY + QUALITY, id="two arrays"),
+])
+def test_quality_that_is_not_one_number_per_cell_is_ignored(tmp_path, stored):
+    # Mesh computes quality itself, so such an array must not block the file.
+    f = _edited(tmp_path, QUALITY, stored)
+    assert vtu.read_vtu(f)[3] is None
+    assert am.read_vtu(f).n_elements == 2
 
 
 def test_file_without_quality_is_read(tmp_path):

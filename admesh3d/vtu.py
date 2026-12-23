@@ -86,7 +86,7 @@ def _count(piece, name):
 def _values(el, label, dtype, size):
     # VTK treats a DataArray without a format attribute as ASCII.
     fmt = el.get("format", "ascii")
-    if fmt != "ascii":
+    if fmt.strip().lower() != "ascii":
         raise ValueError(f"vtu {label} array has format {fmt!r}; "
                          "only ASCII .vtu files are supported")
     try:
@@ -98,11 +98,24 @@ def _values(el, label, dtype, size):
     return values
 
 
+def _quality(piece, n_cells):
+    """Return the stored quality, or None unless it is one number per cell."""
+    found = piece.findall("CellData/DataArray[@Name='quality']")
+    if (len(found) != 1 or found[0].get("type") == "String"
+            or found[0].get("NumberOfComponents", "1").strip() != "1"):
+        return None
+    try:
+        return _values(found[0], "quality", float, n_cells)
+    except ValueError:
+        return None
+
+
 def read_vtu(path):
     """Read an ASCII .vtu file; returns (nodes, elements, element_type, quality).
 
     A malformed or unsupported file raises ValueError.  Arrays the mesh does
-    not need are ignored.
+    not need are ignored.  ``quality`` is None unless the file has one cell
+    array of that name with one number per cell.
     """
     try:
         root = ET.parse(path).getroot()
@@ -113,9 +126,11 @@ def read_vtu(path):
     pieces = root.findall("./UnstructuredGrid/Piece")
     if not pieces:
         raise ValueError("not an UnstructuredGrid .vtu file")
-    if len(pieces) > 1:
-        raise ValueError(f"vtu file has {len(pieces)} Piece elements; only one is supported")
-    piece = pieces[0]
+    filled = [piece for piece in pieces if _count(piece, "NumberOfCells") > 0]
+    if len(filled) > 1:
+        raise ValueError(f"vtu file has {len(filled)} Piece elements with cells; "
+                         "only one is supported")
+    piece = (filled or pieces)[0]
     n_nodes = _count(piece, "NumberOfPoints")
     n_cells = _count(piece, "NumberOfCells")
     # Other VTK writers name this array "Points"; write_vtu leaves it unnamed.
@@ -138,8 +153,4 @@ def read_vtu(path):
     if conn.min() < 0 or conn.max() >= n_nodes:
         raise ValueError(f"vtu connectivity array has a node index outside 0..{n_nodes - 1}")
     elements = conn.reshape(n_cells, k)
-    quality = None
-    cell_data = piece.find("CellData")
-    if cell_data is not None and cell_data.find("DataArray[@Name='quality']") is not None:
-        quality = _values(_only(cell_data, "DataArray", "quality"), "quality", float, n_cells)
-    return nodes, elements, element_type, quality
+    return nodes, elements, element_type, _quality(piece, n_cells)
