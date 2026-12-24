@@ -51,6 +51,9 @@ m.to_vtu("cube.vtu")               # open in ParaView
 ball = am.Sphere((0,0,0), 1.0) - am.Cylinder((0,0,0), 0.3, 3.0)
 am.tetrahedralize(ball, h_min=0.1, h_max=0.15).to_vtu("ball.vtu")
 
+# Smaller elements where the surface curves more: edge length = 0.4 * radius of curvature
+am.tetrahedralize(ball, h_min=0.1, h_max=0.3, curvature_scale=0.4).to_vtu("graded.vtu")
+
 import numpy as np
 nodes = np.array([[0,0],[1,0],[1,1],[0,1]], float)
 tris  = np.array([[0,1,2],[0,2,3]])

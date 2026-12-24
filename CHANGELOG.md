@@ -6,6 +6,9 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `tetrahedralize(..., curvature_scale=0.3, grading=0.2)`: smaller elements where the surface curves more. The edge length is `curvature_scale` times the smaller radius of curvature, kept in `[h_min, h_max]`, and grows by `grading` per unit of distance. Sharp edges get `h_min`. Calls without `curvature_scale` give the same mesh as before.
+
 ### Changed
 - Minimum Python is now 3.11. Python 3.10 reached end of life in October 2026.
 - `Mesh` copies its input arrays and computes `volumes` on each access. It refuses fractional node indices and non-finite nodes.
