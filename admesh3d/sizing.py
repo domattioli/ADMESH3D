@@ -12,6 +12,7 @@ from scipy.spatial import cKDTree
 
 from .domain import Domain
 
+CURVATURE_SCALE = 0.3   # default edge length relative to the radius of curvature
 # The background grid has at most about this many points.  A finer request gets
 # a coarser grid, on which surface details below the grid spacing can be missed.
 MAX_GRID_POINTS = 2_000_000
@@ -47,8 +48,9 @@ def _max_curvature(domain: Domain, p, step):
     def f(offset):
         d = domain.sdf(p + step * offset)
         if not np.all(np.isfinite(d)):
-            raise ValueError("curvature_scale needs a finite sdf up to a distance of "
-                             f"{2 * step:g} from the surface")
+            raise ValueError("sizes from curvature need a finite sdf up to a distance of "
+                             f"{2 * step:g} from the surface; use curvature_scale=None "
+                             "to ignore the curvature")
         return d
 
     f0 = f(np.zeros(3))

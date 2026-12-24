@@ -52,7 +52,7 @@ def test_sphere_quality_volume_boundary(sphere):
 
 
 def test_hmin_hmax_median_edge():
-    m = tetrahedralize(Box((0, 0, 0), (1, 1, 1)), h_min=0.05, h_max=0.1)
+    m = tetrahedralize(Box((0, 0, 0), (1, 1, 1)), h_min=0.05, h_max=0.1, curvature_scale=None)
     assert abs(np.median(_edges(m)) - 0.1) / 0.1 < 0.25
 
 

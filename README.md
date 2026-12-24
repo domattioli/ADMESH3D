@@ -49,10 +49,8 @@ print(m.quality_report())
 m.to_vtu("cube.vtu")               # open in ParaView
 
 ball = am.Sphere((0,0,0), 1.0) - am.Cylinder((0,0,0), 0.3, 3.0)
-am.tetrahedralize(ball, h_min=0.1, h_max=0.15).to_vtu("ball.vtu")
-
-# Smaller elements where the surface curves more: edge length = 0.4 * radius of curvature
-am.tetrahedralize(ball, h_min=0.1, h_max=0.3, curvature_scale=0.4).to_vtu("graded.vtu")
+# With h_min below h_max, elements get smaller where the surface curves more.
+am.tetrahedralize(ball, h_min=0.1, h_max=0.3).to_vtu("ball.vtu")
 
 import numpy as np
 nodes = np.array([[0,0],[1,0],[1,1],[0,1]], float)

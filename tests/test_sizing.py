@@ -113,13 +113,35 @@ def test_smaller_of_size_fn_and_curvature_counts():
     assert fine.n_nodes > only.n_nodes
 
 
+def _same(a, b):
+    return np.array_equal(a.nodes, b.nodes) and np.array_equal(a.elements, b.elements)
+
+
+def test_curvature_counts_by_default_only_with_a_range_of_sizes():
+    def mesh(**kw):
+        return tetrahedralize(Sphere((0, 0, 0), 0.6), **kw)
+
+    one_size = mesh(h_max=0.3)
+    graded = mesh(h_min=0.15, h_max=0.3)
+    assert _same(graded, mesh(h_min=0.15, h_max=0.3, curvature_scale=0.3))
+    assert graded.n_nodes > 1.5 * one_size.n_nodes
+    assert _same(one_size, mesh(h_min=0.15, h_max=0.3, curvature_scale=None))
+    assert _same(one_size, mesh(h_min=0.3, h_max=0.3))
+
+
+def test_size_fn_alone_is_not_changed_by_the_curvature():
+    kw = {"h_min": 0.15, "h_max": 0.3, "size_fn": lambda p: np.full(len(p), 0.3)}
+    ball = Sphere((0, 0, 0), 0.6)
+    assert _same(tetrahedralize(ball, **kw), tetrahedralize(ball, curvature_scale=None, **kw))
+
+
 def test_curvature_scale_needs_h_min():
     with pytest.raises(ValueError, match="curvature_scale needs h_min"):
         tetrahedralize(Sphere((0, 0, 0), 1.0), h_max=0.3, curvature_scale=0.3)
 
 
 @pytest.mark.parametrize("name", ["curvature_scale", "grading"])
-@pytest.mark.parametrize("bad", ["0.3", True, 0, -1, np.nan, np.inf])
+@pytest.mark.parametrize("bad", ["0.3", "Auto", True, 0, -1, np.nan, np.inf])
 def test_bad_curvature_arguments(name, bad):
     kw = {"curvature_scale": 0.3, name: bad}
     with pytest.raises(ValueError, match=f"{name} must be a finite number > 0"):
@@ -136,5 +158,5 @@ def test_sdf_must_be_finite_next_to_the_surface():
     ball = Sphere((0, 0, 0), 1.0)
     cut = FunctionDomain(lambda p: np.where(np.any(np.abs(p) > 1, axis=1), np.nan, ball.sdf(p)),
                          ball.bbox)
-    with pytest.raises(ValueError, match="curvature_scale needs a finite sdf"):
+    with pytest.raises(ValueError, match="need a finite sdf.*curvature_scale=None"):
         tetrahedralize(cut, h_min=0.1, h_max=0.3, curvature_scale=0.3)

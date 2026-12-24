@@ -15,7 +15,7 @@ from .errors import ConvergenceWarning
 from .extrude import sigma_extrude
 from .quality import (QualityReport, make_report, tet_quality, tet_signed_volumes,
                       wedge_quality, wedge_signed_volumes)
-from .sizing import curvature_size
+from .sizing import CURVATURE_SCALE, curvature_size
 from . import vtu
 
 _K = {"tetra": 4, "wedge": 6}
@@ -256,24 +256,26 @@ def estimate_nodes(domain, pts, d, h_min, h_max, size_fn, h0=None) -> float:
 
 def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
                    size_fn: Callable[[np.ndarray], np.ndarray] | None = None,
-                   curvature_scale: float | None = None, grading: float = 0.2,
+                   curvature_scale: float | str | None = "auto", grading: float = 0.2,
                    max_nodes: int = 1_000_000, max_iter: int = 1000,
                    ttol: float = 0.1, dptol: float = 0.001, seed: int = 0,
                    callback: Callable[[int, np.ndarray], None] | None = None,
                    callback_every: int = 10) -> Mesh:
     """Tetrahedralize an SDF domain with 3D DistMesh.
 
-    Without ``size_fn`` the target edge length is ``h_max``.  With ``size_fn``
-    the sizes are clipped to ``[h_min, h_max]``, so give ``h_min`` too: it
-    defaults to ``h_max``, which leaves ``size_fn`` no effect.  The seed spacing
-    is capped at a quarter of the smallest bbox side, with a warning.
-
-    ``curvature_scale`` makes elements smaller where the surface curves more:
+    With ``h_max`` alone the target edge length is ``h_max`` everywhere.  With a
+    smaller ``h_min`` too, elements get smaller where the surface curves more:
     the edge length there is ``curvature_scale`` times the smaller radius of
-    curvature, so 0.3 gives about 21 edges around a circle.  A sharp edge gets
-    ``h_min``.  Away from there the size grows by ``grading`` (default 0.2, used
-    only here) per unit of distance.  Sizes stay in ``[h_min, h_max]`` and ``h_min`` is
-    required.  With a ``size_fn`` too, the smaller of both sizes counts.
+    curvature, kept in ``[h_min, h_max]``.  The scale is 0.3 unless given, about
+    21 edges around a circle.  A sharp edge gets ``h_min``.  Away from there the
+    size grows by ``grading`` (default 0.2) per unit of distance.  Use
+    ``curvature_scale=None`` to ignore the curvature.
+
+    ``size_fn`` sets the sizes itself, clipped to ``[h_min, h_max]``, so give
+    ``h_min`` too: it defaults to ``h_max``, which leaves ``size_fn`` no effect.
+    The curvature then counts only if ``curvature_scale`` is a number, and the
+    smaller of both sizes is used.  The seed spacing is capped at a quarter of
+    the smallest bbox side, with a warning.
 
     ``max_nodes`` (default 1,000,000) limits the estimated node count, not the
     exact one.  At most ``max_iter`` (default 1000) iterations run.  The nodes
@@ -296,7 +298,8 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     _optional_callable(callback, "callback")
     h_max = _finite_pos(h_max, "h_max")
     grading = _finite_pos(grading, "grading")
-    if curvature_scale is not None:
+    auto_scale = isinstance(curvature_scale, str) and curvature_scale == "auto"
+    if curvature_scale is not None and not auto_scale:
         curvature_scale = _finite_pos(curvature_scale, "curvature_scale")
         if h_min is None:
             raise ValueError("curvature_scale needs h_min, the smallest edge length")
@@ -307,6 +310,8 @@ def tetrahedralize(domain: Domain, *, h_max: float, h_min: float | None = None,
     h_min = h_max if h_min is None else _finite_pos(h_min, "h_min")
     if h_min > h_max:
         raise ValueError(f"h_min ({h_min}) > h_max ({h_max})")
+    if auto_scale:
+        curvature_scale = CURVATURE_SCALE if h_min < h_max and size_fn is None else None
     max_iter = _integer(max_iter, "max_iter", 1)
     max_nodes = _integer(max_nodes, "max_nodes", 1)
     seed = _integer(seed, "seed", 0)
