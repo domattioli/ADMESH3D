@@ -2,8 +2,8 @@
 
 ## Layout
 
-- `admesh3d/`: package (`api`, `distmesh3d`, `domain`, `errors`, `extrude`, `quality`, `vtu`).
-- `tests/`: one test file per module plus release-metadata and README tests.
+- `admesh3d/`: package (`api`, `distmesh3d`, `domain`, `errors`, `extrude`, `quality`, `sizing`, `vtu`).
+- `tests/`: one test file per module except `errors`, plus version, release-metadata, README and `admesh2D` smoke tests.
 
 ## Install and test
 
