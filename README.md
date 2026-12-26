@@ -24,9 +24,9 @@
 
 ## Status & Roadmap
 
-Experimental prototype, version 0.1.1 (pre-alpha). The API may change without notice.
+Experimental prototype, version 0.2.0 (pre-alpha). The API may change without notice.
 
-- **Now:** first tagged release; tetrahedra from a signed distance function (3D DistMesh), sigma-layer prisms, quality report, ASCII `.vtu` output.
+- **Now:** an MCP (Model Context Protocol) server that gives AI agents access to the package. It is not part of this release.
 - **Next:** API review after first user feedback (no date).
 - **Later:** one ecosystem with ADMESH, CHILmesh and QuADMESH.
 
@@ -37,7 +37,7 @@ pip install admesh3D            # import name: admesh3d
 pip install "admesh3D[admesh2d]"  # optional link to the 2D generator
 ```
 
-Requires Python 3.10+, `numpy` and `scipy`. From a clone: `pip install -e ".[test]" && pytest -q`.
+Requires Python 3.11+, `numpy` and `scipy`. From a clone: `pip install -e ".[test]" && pytest -q`.
 
 ## Quick start
 
@@ -49,7 +49,8 @@ print(m.quality_report())
 m.to_vtu("cube.vtu")               # open in ParaView
 
 ball = am.Sphere((0,0,0), 1.0) - am.Cylinder((0,0,0), 0.3, 3.0)
-am.tetrahedralize(ball, h_min=0.1, h_max=0.15).to_vtu("ball.vtu")
+# With h_min below h_max, elements get smaller where the surface curves more.
+am.tetrahedralize(ball, h_min=0.1, h_max=0.3).to_vtu("ball.vtu")
 
 import numpy as np
 nodes = np.array([[0,0],[1,0],[1,1],[0,1]], float)
@@ -61,8 +62,7 @@ assert abs(p.volumes.sum() - 10.0) < 1e-9
 
 ## Examples
 
-The hero animation above shows a T-rex surface filled with tetrahedra; element
-layers are revealed from the innermost layer outward. The test suite under
+The test suite under
 [`tests/`](https://github.com/domattioli/admesh3D/tree/main/tests) holds one runnable case per feature.
 
 ## Limitations
@@ -72,6 +72,10 @@ layers are revealed from the innermost layer outward. The test suite under
   does not guarantee a minimum element quality.
 - Input domains are signed distance functions or extruded 2D triangle meshes. Arbitrary CAD
   surfaces and STL files are not read.
+- Union, intersection and difference of solids whose faces coincide can lose volume without a warning: a unit cube
+  made of two half cubes that share a face has volume 0.945 at `h_max=0.2`. Let the solids of a
+  union overlap by at least 0.2 times the element size (`h_min` with a `size_fn`, else `h_max`),
+  and extend a subtracted solid past the surface it cuts by at least 0.5 times that size.
 - Output is ASCII `.vtu` only. No ADCIRC 3D file format is written.
 - The `admesh2D` link is optional and tested only by a smoke test.
 
@@ -86,7 +90,7 @@ Cite the concept DOI, which always resolves to the latest release: [10.5281/zeno
   year    = {2026},
   url     = {https://github.com/domattioli/admesh3D},
   doi     = {10.5281/zenodo.24043645},
-  version = {0.1.1}
+  version = {0.2.0}
 }
 ```
 

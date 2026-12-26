@@ -10,7 +10,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-_WEDGE_TETS = np.array([[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5]])
+# Two splits of a wedge into three tets.  They cut each quadrilateral side face
+# along opposite diagonals, so their mean favours neither diagonal.  Each tet
+# starts and ends on the same side edge: with upright side edges its volume is
+# then a triangle area times a height, which keeps rounding small.
+_WEDGE_TETS = np.array([[0, 1, 2, 3], [1, 2, 3, 4], [2, 3, 4, 5],
+                        [2, 0, 1, 5], [1, 5, 0, 4], [0, 4, 5, 3]])
 
 
 def tet_signed_volumes(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
@@ -21,15 +26,25 @@ def tet_signed_volumes(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
 
 
 def wedge_signed_volumes(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
-    """Signed volume of each wedge: sum of three consistently oriented tets."""
+    """Signed volume of each wedge, with bilinear side faces.
+
+    This is the mean of two complementary three-tet splits.  It equals the
+    volume of the isoparametric wedge, so it does not depend on the node
+    numbering, and wedges that share a non-planar side face neither overlap nor
+    leave a gap.
+    """
     total = np.zeros(len(elements))
     for t in _WEDGE_TETS:
         total += tet_signed_volumes(nodes, elements[:, t])
-    return total
+    return total / 2.0
 
 
 def tet_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
-    """Normalized radius ratio 3*r_in/R_circ (1 for a regular tetrahedron)."""
+    """Normalized radius ratio 3*r_in/R_circ (1 for a regular tetrahedron).
+
+    The ratio is unsigned: an inverted tet scores the same as its mirror image.
+    Use :func:`tet_signed_volumes` to check orientation.  A flat tet scores 0.
+    """
     p = nodes[elements]
     a, b, c = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0], p[:, 3] - p[:, 0]
     vol = np.abs(np.einsum("ij,ij->i", np.cross(a, b), c)) / 6.0
@@ -44,7 +59,8 @@ def tet_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
         r_in = 3.0 * vol / area
         r_circ = np.linalg.norm(num, axis=1) / (12.0 * vol)
         q = 3.0 * r_in / r_circ
-    return np.where(np.isfinite(q) & (vol > 0), q, 0.0)
+    # Rounding can lift a near-regular tet slightly above 1.
+    return np.where(np.isfinite(q) & (vol > 0), np.minimum(q, 1.0), 0.0)
 
 
 def _tri_quality(p0, p1, p2):
@@ -77,7 +93,14 @@ def wedge_aspect(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
 
 
 def wedge_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
-    """min(q_tri_top, q_tri_bot) * min(t/l, l/t); 0 for non-positive volume."""
+    """min(q_tri_top, q_tri_bot) * min(t/l, l/t); 0 for non-positive volume.
+
+    ``t`` is the mean length of the three side edges and ``l`` the mean length
+    of the six triangle edges.  The metric does not see lean or pinching: a
+    wedge whose side edges are far from perpendicular to its triangles can
+    score 1, and one side edge may shrink to almost zero while the mean hides
+    it.
+    """
     q_tri, t, ell = _wedge_parts(nodes, elements)
     with np.errstate(divide="ignore", invalid="ignore"):
         ratio = np.where((t > 0) & (ell > 0), np.minimum(t / ell, ell / t), 0.0)
@@ -86,9 +109,18 @@ def wedge_quality(nodes: np.ndarray, elements: np.ndarray) -> np.ndarray:
     return np.clip(np.nan_to_num(q), 0.0, 1.0)
 
 
+def _format_quality(q: float) -> str:
+    """Four decimals; scientific below 0.001, where those lose the value."""
+    return f"{q:.2e}" if 0.0 < q < 1e-3 else f"{q:.4f}"
+
+
 @dataclass(frozen=True)
 class QualityReport:
-    """Summary of element quality (all quality values lie in [0, 1])."""
+    """Summary of element quality (all quality values lie in [0, 1]).
+
+    ``q_worst5`` is the mean quality of the worst 5 percent of the elements,
+    with that count rounded up, so it covers at least one element.
+    """
     n_nodes: int
     n_elements: int
     element_type: str
@@ -102,9 +134,9 @@ class QualityReport:
             ("element type", self.element_type),
             ("nodes", f"{self.n_nodes}"),
             ("elements", f"{self.n_elements}"),
-            ("q_min", f"{self.q_min:.4f}"),
-            ("q_mean", f"{self.q_mean:.4f}"),
-            ("q_worst5", f"{self.q_worst5:.4f}"),
+            ("q_min", _format_quality(self.q_min)),
+            ("q_mean", _format_quality(self.q_mean)),
+            ("q_worst5", _format_quality(self.q_worst5)),
             ("total volume", f"{self.total_volume:.6g}"),
         ]
         width = max(len(k) for k, _ in rows)
@@ -113,6 +145,8 @@ class QualityReport:
 
 def make_report(nodes, elements, element_type) -> QualityReport:
     """Build a QualityReport for a tetra or wedge mesh."""
+    if len(elements) == 0:
+        raise ValueError("mesh has no elements")
     if element_type == "tetra":
         q = tet_quality(nodes, elements)
         vol = tet_signed_volumes(nodes, elements)

@@ -11,8 +11,8 @@ repository-code: "https://github.com/domattioli/admesh3D"
 url: "https://github.com/domattioli/admesh3D"
 license: PolyForm-Noncommercial-1.0.0
 doi: 10.5281/zenodo.24043645
-version: 0.1.1
-date-released: 2026-11-07
+version: 0.2.0
+date-released: 2026-12-26
 keywords:
   - mesh-generation
   - tetrahedral-mesh
