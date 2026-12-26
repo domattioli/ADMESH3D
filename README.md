@@ -24,9 +24,9 @@
 
 ## Status & Roadmap
 
-Experimental prototype, version 0.1.1 (pre-alpha). The API may change without notice.
+Experimental prototype, version 0.2.0 (pre-alpha). The API may change without notice.
 
-- **Now:** first tagged release; tetrahedra from a signed distance function (3D DistMesh), sigma-layer prisms, quality report, ASCII `.vtu` output.
+- **Now:** an MCP server that gives AI agents access to the package.
 - **Next:** API review after first user feedback (no date).
 - **Later:** one ecosystem with ADMESH, CHILmesh and QuADMESH.
 
@@ -91,7 +91,7 @@ Cite the concept DOI, which always resolves to the latest release: [10.5281/zeno
   year    = {2026},
   url     = {https://github.com/domattioli/admesh3D},
   doi     = {10.5281/zenodo.24043645},
-  version = {0.1.1}
+  version = {0.2.0}
 }
 ```
 

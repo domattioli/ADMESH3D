@@ -6,6 +6,8 @@ and the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Added
 - `tetrahedralize` can size elements by curvature, with the new arguments `curvature_scale` (default 0.3) and `grading` (default 0.2). The edge length is `curvature_scale` times the smaller radius of curvature, kept in `[h_min, h_max]`, and grows by `grading` per unit of distance. Sharp edges get `h_min`.
 
